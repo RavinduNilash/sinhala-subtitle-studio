@@ -1,0 +1,184 @@
+'use client';
+
+import React from 'react';
+import {
+  AbsoluteFill,
+  OffthreadVideo,
+  useCurrentFrame,
+  useVideoConfig,
+} from 'remotion';
+import type { CaptionLine } from '@/types/caption';
+import PopWordPreset from './presets/PopWordPreset';
+import KaraokeHighlightPreset from './presets/KaraokeHighlightPreset';
+import TypewriterLinePreset from './presets/TypewriterLinePreset';
+import GlowCaptionPreset from './presets/GlowCaptionPreset';
+import BoxPillPreset from './presets/BoxPillPreset';
+import BounceWordPreset from './presets/BounceWordPreset';
+import SlideUpPreset from './presets/SlideUpPreset';
+import WaveCaptionPreset from './presets/WaveCaptionPreset';
+
+export interface SinhalaCaptionCompositionProps {
+  videoUrl: string;
+  lines: CaptionLine[];
+  showSafeZones: boolean;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(0, 0, 0, ${alpha})`;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+const PresetRenderer: React.FC<{
+  line: CaptionLine;
+}> = ({ line }) => {
+  const presetProps = {
+    words: line.words,
+    fontFamily: line.fontFamily,
+    fontSize: line.fontSize,
+    textColor: line.textColor,
+    highlightColor: line.highlightColor,
+    strokeColor: line.strokeColor,
+    strokeWidth: line.strokeWidth ?? 2,
+    shadowEnabled: line.shadowEnabled ?? true,
+    textAlign: line.textAlign ?? 'center',
+    wordSpacing: line.wordSpacing ?? 0.35,
+    letterSpacing: line.letterSpacing ?? 0,
+    lineSpacing: line.lineSpacing ?? 1.25,
+  };
+
+  switch (line.preset) {
+    case 'pop':
+      return <PopWordPreset {...presetProps} />;
+    case 'karaoke':
+      return <KaraokeHighlightPreset {...presetProps} />;
+    case 'typewriter':
+      return <TypewriterLinePreset {...presetProps} />;
+    case 'glow':
+      return <GlowCaptionPreset {...presetProps} />;
+    case 'box':
+      return <BoxPillPreset {...presetProps} />;
+    case 'bounce':
+      return <BounceWordPreset {...presetProps} />;
+    case 'slideUp':
+      return <SlideUpPreset {...presetProps} />;
+    case 'wave':
+      return <WaveCaptionPreset {...presetProps} />;
+    default:
+      return <PopWordPreset {...presetProps} />;
+  }
+};
+
+const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
+  videoUrl,
+  lines,
+  showSafeZones,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const currentSec = frame / fps;
+
+  // Find the active line at the current time
+  const activeLine = lines.find(
+    (l) => currentSec >= l.startSec && currentSec < l.endSec
+  );
+
+  const bgOpacity = activeLine?.backgroundOpacity ?? 0;
+  const bgColor = activeLine?.backgroundColor ?? '#000000';
+  const align = activeLine?.textAlign ?? 'center';
+  const justifyContent =
+    align === 'left'
+      ? 'flex-start'
+      : align === 'right'
+        ? 'flex-end'
+        : 'center';
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: '#0a0a0a' }}>
+      {/* Video layer or placeholder */}
+      {videoUrl ? (
+        <OffthreadVideo
+          src={videoUrl}
+          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+        />
+      ) : (
+        <AbsoluteFill
+          style={{
+            background:
+              'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <div
+            style={{
+              color: '#4a4a6a',
+              fontSize: 32,
+              fontFamily: 'Noto Sans Sinhala, sans-serif',
+              textAlign: 'center',
+            }}
+          >
+            වීඩියෝව උඩුගත කරන්න
+            <br />
+            <span style={{ fontSize: 18, opacity: 0.6 }}>
+              Upload a video to preview
+            </span>
+          </div>
+        </AbsoluteFill>
+      )}
+
+      {/* Safe zone guide */}
+      {showSafeZones && (
+        <AbsoluteFill
+          style={{
+            border: '2px dashed rgba(108, 92, 231, 0.5)',
+            margin: '5%',
+            borderRadius: 8,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+
+      {/* Active caption line */}
+      {activeLine && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: `${activeLine.yOffsetPercent}%`,
+            display: 'flex',
+            justifyContent,
+            padding: '0 6%',
+          }}
+        >
+          <div
+            style={{
+              maxWidth: '100%',
+              backgroundColor:
+                bgOpacity > 0 ? hexToRgba(bgColor, bgOpacity) : 'transparent',
+              padding: bgOpacity > 0 ? '14px 26px' : 0,
+              borderRadius: bgOpacity > 0 ? 18 : 0,
+            }}
+          >
+            <PresetRenderer line={activeLine} />
+          </div>
+        </div>
+      )}
+    </AbsoluteFill>
+  );
+};
+
+export default SinhalaCaptionComposition;

@@ -1,0 +1,795 @@
+'use client';
+
+import React, { useCallback, useRef, useState } from 'react';
+import {
+  Palette,
+  Type,
+  Save,
+  FolderOpen,
+  FileDown,
+  FileUp,
+  Sparkles,
+  MoveVertical,
+  Layers,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  Wand2,
+  Check,
+  Film,
+  CheckSquare,
+  Minus,
+  Plus,
+} from 'lucide-react';
+import {
+  ANIMATION_PRESETS,
+  SINHALA_FONTS,
+  type CaptionLine,
+  type CaptionStyleConfig,
+  type CaptionTextAlign,
+  type SinhalaFontFamily,
+  type VideoProject,
+} from '@/types/caption';
+import { STYLE_TEMPLATES } from '@/data/styleTemplates';
+import { linesToSrt, parseSrtToLines } from '@/lib/srtUtils';
+import {
+  saveProjectToFirestore,
+  loadProjectFromFirestore,
+} from '@/lib/firebase';
+
+interface StyleInspectorPaneProps {
+  project: VideoProject;
+  selectedLineIds: string[];
+  onSelectAllLines: () => void;
+  onSelectSingleLine: (id: string) => void;
+  onUpdateProject: (updater: (prev: VideoProject) => VideoProject) => void;
+  onOpenExportModal: () => void;
+}
+
+const ALIGN_OPTIONS: Array<{
+  value: CaptionTextAlign;
+  icon: typeof AlignCenter;
+  label: string;
+}> = [
+  { value: 'left', icon: AlignLeft, label: 'Left' },
+  { value: 'center', icon: AlignCenter, label: 'Center' },
+  { value: 'right', icon: AlignRight, label: 'Right' },
+];
+
+const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
+  project,
+  selectedLineIds,
+  onSelectAllLines,
+  onSelectSingleLine,
+  onUpdateProject,
+  onOpenExportModal,
+}) => {
+  const srtInputRef = useRef<HTMLInputElement>(null);
+  const [appliedAllFeedback, setAppliedAllFeedback] = useState(false);
+
+  const selectedSet = new Set(selectedLineIds);
+  const selectedLines = project.lines.filter((l) => selectedSet.has(l.id));
+  const primaryLine = selectedLines[0] ?? null;
+  const totalLines = project.lines.length;
+  const isAllSelected = totalLines > 0 && selectedLines.length === totalLines;
+  const isMultiSelected = selectedLines.length > 1;
+
+  /** Update style/behaviour properties on ALL currently selected lines at once */
+  const updateSelectedLines = useCallback(
+    (updates: Partial<CaptionLine>) => {
+      if (selectedLineIds.length === 0) return;
+      const targetIds = new Set(selectedLineIds);
+      onUpdateProject((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) =>
+          targetIds.has(l.id) ? { ...l, ...updates } : l
+        ),
+      }));
+    },
+    [selectedLineIds, onUpdateProject]
+  );
+
+  const applyTemplateToSelected = useCallback(
+    (style: CaptionStyleConfig) => {
+      if (selectedLineIds.length === 0) return;
+      updateSelectedLines(style);
+    },
+    [selectedLineIds.length, updateSelectedLines]
+  );
+
+  const applyPrimaryStyleToAll = useCallback(() => {
+    if (!primaryLine) return;
+    const sharedStyle: CaptionStyleConfig = {
+      preset: primaryLine.preset,
+      fontFamily: primaryLine.fontFamily,
+      fontSize: primaryLine.fontSize,
+      yOffsetPercent: primaryLine.yOffsetPercent,
+      textColor: primaryLine.textColor,
+      highlightColor: primaryLine.highlightColor,
+      strokeColor: primaryLine.strokeColor,
+      strokeWidth: primaryLine.strokeWidth ?? 2,
+      backgroundColor: primaryLine.backgroundColor ?? '#000000',
+      backgroundOpacity: primaryLine.backgroundOpacity ?? 0,
+      shadowEnabled: primaryLine.shadowEnabled ?? true,
+      textAlign: primaryLine.textAlign ?? 'center',
+      wordSpacing: primaryLine.wordSpacing ?? 0.35,
+      letterSpacing: primaryLine.letterSpacing ?? 0,
+      lineSpacing: primaryLine.lineSpacing ?? 1.25,
+    };
+
+    onUpdateProject((prev) => ({
+      ...prev,
+      lines: prev.lines.map((l) => ({ ...l, ...sharedStyle })),
+    }));
+    setAppliedAllFeedback(true);
+    window.setTimeout(() => setAppliedAllFeedback(false), 1800);
+  }, [primaryLine, onUpdateProject]);
+
+  const handleSrtImport = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        const content = reader.result as string;
+        const lines = parseSrtToLines(content, {
+          preset: 'karaoke',
+          fontFamily: 'Noto Sans Sinhala',
+          fontSize: 60,
+          yOffsetPercent: 15,
+          textColor: '#FFFFFF',
+          highlightColor: '#FFD93D',
+          strokeColor: '#000000',
+        });
+        onUpdateProject((prev) => ({
+          ...prev,
+          lines: [...prev.lines, ...lines],
+        }));
+      };
+      reader.readAsText(file);
+      if (srtInputRef.current) srtInputRef.current.value = '';
+    },
+    [onUpdateProject]
+  );
+
+  const handleSrtExport = useCallback(() => {
+    const srt = linesToSrt(project.lines);
+    const blob = new Blob([srt], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.title || 'subtitles'}.srt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [project]);
+
+  const handleJsonDownload = useCallback(() => {
+    const json = JSON.stringify(project, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.title || 'project'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [project]);
+
+  const handleFirebaseSave = useCallback(async () => {
+    const ok = await saveProjectToFirestore(project);
+    if (ok) {
+      alert('Project saved to Firebase!');
+    } else {
+      alert('Firebase not configured or save failed.');
+    }
+  }, [project]);
+
+  const handleFirebaseLoad = useCallback(async () => {
+    const id = prompt('Enter project ID to load:');
+    if (!id) return;
+    const loaded = await loadProjectFromFirestore(id);
+    if (loaded) {
+      onUpdateProject(() => loaded);
+    } else {
+      alert('Project not found or Firebase not configured.');
+    }
+  }, [onUpdateProject]);
+
+  const strokeWidth = primaryLine?.strokeWidth ?? 2;
+  const bgOpacity = primaryLine?.backgroundOpacity ?? 0;
+  const bgColor = primaryLine?.backgroundColor ?? '#000000';
+  const shadowEnabled = primaryLine?.shadowEnabled ?? true;
+  const textAlign = primaryLine?.textAlign ?? 'center';
+  const wordSpacing = primaryLine?.wordSpacing ?? 0.35;
+  const letterSpacing = primaryLine?.letterSpacing ?? 0;
+  const lineSpacing = primaryLine?.lineSpacing ?? 1.25;
+
+  const clampNum = (v: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, v));
+
+  return (
+    <div className="flex h-full flex-col border-l border-[#2a2a3e] bg-[#1a1a24]">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-[#2a2a3e] px-4 py-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-[#a0a0b8]">
+          Style Inspector
+        </h2>
+        {primaryLine && totalLines > 1 && !isAllSelected && (
+          <button
+            onClick={applyPrimaryStyleToAll}
+            title="Copy this line's style to all subtitle lines"
+            className="flex items-center gap-1 rounded-md bg-[#24243a] px-2 py-1 text-[11px] font-medium text-[#c7c0ff] hover:bg-[#6c5ce7] hover:text-white"
+          >
+            {appliedAllFeedback ? (
+              <>
+                <Check size={12} /> Applied
+              </>
+            ) : (
+              <>
+                <Layers size={12} /> Copy to All
+              </>
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* Scope toggle: Edit Single vs Select All Subtitles */}
+      {totalLines > 0 && (
+        <div className="border-b border-[#2a2a3e] bg-[#14141e] px-3 py-2">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#0f0f14] p-1">
+            <button
+              type="button"
+              onClick={() => {
+                const target = primaryLine ?? project.lines[0];
+                if (target) onSelectSingleLine(target.id);
+              }}
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                !isAllSelected && selectedLines.length > 0
+                  ? 'bg-[#6c5ce7] text-white'
+                  : 'text-[#a0a0b8] hover:text-white'
+              }`}
+            >
+              {isMultiSelected && !isAllSelected
+                ? `Selected (${selectedLines.length})`
+                : 'Single Line'}
+            </button>
+            <button
+              type="button"
+              onClick={onSelectAllLines}
+              className={`flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                isAllSelected
+                  ? 'bg-[#6c5ce7] text-white'
+                  : 'text-[#a0a0b8] hover:text-white'
+              }`}
+            >
+              <CheckSquare size={12} />
+              All ({totalLines})
+            </button>
+          </div>
+          {isMultiSelected && (
+            <p className="mt-1.5 text-center text-[11px] text-[#b5acff]">
+              {isAllSelected
+                ? `Changes apply to all ${totalLines} subtitles live`
+                : `Changes apply to ${selectedLines.length} selected subtitles live`}
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-4 py-3">
+        {primaryLine ? (
+          <div className="space-y-5">
+            {/* 1-Click Style Templates */}
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#a0a0b8]">
+                <Wand2 size={12} /> Quick Templates
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {STYLE_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    onClick={() => applyTemplateToSelected(tpl.style)}
+                    className="flex items-center gap-2 rounded-md border border-[#2a2a3e] bg-[#0f0f14] px-2 py-1.5 text-left transition-colors hover:border-[#6c5ce7] hover:bg-[#24243a]"
+                  >
+                    <span
+                      className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-[11px] font-bold"
+                      style={{
+                        backgroundColor: tpl.previewBadgeColor,
+                        color: tpl.previewTextColor,
+                        fontFamily: tpl.style.fontFamily,
+                      }}
+                    >
+                      සි
+                    </span>
+                    <span className="truncate text-[11px] font-medium text-white">
+                      {tpl.name}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Animation Preset (8 word-level Sinhala animations) */}
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#a0a0b8]">
+                <Sparkles size={12} /> Animation Style
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {ANIMATION_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => updateSelectedLines({ preset: p.id })}
+                    title={p.description}
+                    className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                      primaryLine.preset === p.id
+                        ? 'bg-[#6c5ce7] text-white'
+                        : 'bg-[#24243a] text-[#a0a0b8] hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Sinhala Font Family (8 bundled local fonts) */}
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#a0a0b8]">
+                <Type size={12} /> Sinhala Font ({SINHALA_FONTS.length})
+              </label>
+              <select
+                value={primaryLine.fontFamily}
+                onChange={(e) =>
+                  updateSelectedLines({
+                    fontFamily: e.target.value as SinhalaFontFamily,
+                  })
+                }
+                className="w-full rounded-md border border-[#2a2a3e] bg-[#0f0f14] px-2.5 py-1.5 text-sm text-white"
+              >
+                {SINHALA_FONTS.map((f) => (
+                  <option key={f.family} value={f.family}>
+                    {f.label} — {f.tag}
+                  </option>
+                ))}
+              </select>
+              {/* Live font preview swatch */}
+              <div
+                className="mt-1.5 rounded-md border border-[#2a2a3e] bg-[#0f0f14] px-2.5 py-1.5 text-center text-sm text-white"
+                style={{ fontFamily: primaryLine.fontFamily }}
+              >
+                සිංහල උපසිරැසි පෙරදසුන
+              </div>
+            </div>
+
+            {/* Font Size */}
+            <div>
+              <label className="mb-1 flex justify-between text-xs font-medium text-[#a0a0b8]">
+                <span>Font Size</span>
+                <span className="text-white">{primaryLine.fontSize}px</span>
+              </label>
+              <input
+                type="range"
+                min={24}
+                max={120}
+                value={primaryLine.fontSize}
+                onChange={(e) =>
+                  updateSelectedLines({
+                    fontSize: parseInt(e.target.value, 10),
+                  })
+                }
+                className="w-full accent-[#6c5ce7]"
+              />
+            </div>
+
+            {/* Spacing Controls: Word, Letter & Line Spacing */}
+            <div className="space-y-3 rounded-lg border border-[#2a2a3e] bg-[#14141e] p-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#a0a0b8]">
+                  Spacing
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSelectedLines({
+                      wordSpacing: 0.35,
+                      letterSpacing: 0,
+                      lineSpacing: 1.25,
+                    })
+                  }
+                  className="text-[10px] text-[#8b7ef8] hover:underline"
+                >
+                  Reset
+                </button>
+              </div>
+
+              {/* Word Spacing */}
+              <div>
+                <div className="mb-1 flex items-center justify-between text-xs text-[#a0a0b8]">
+                  <span>Word Space</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="Decrease word spacing"
+                      onClick={() =>
+                        updateSelectedLines({
+                          wordSpacing: Number(
+                            clampNum(wordSpacing - 0.05, 0.1, 1.2).toFixed(2)
+                          ),
+                        })
+                      }
+                      className="rounded bg-[#24243a] p-0.5 text-white hover:bg-[#6c5ce7]"
+                    >
+                      <Minus size={12} />
+                    </button>
+                    <span className="w-10 text-center text-[11px] font-medium text-white">
+                      {Math.round(wordSpacing * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      title="Increase word spacing"
+                      onClick={() =>
+                        updateSelectedLines({
+                          wordSpacing: Number(
+                            clampNum(wordSpacing + 0.05, 0.1, 1.2).toFixed(2)
+                          ),
+                        })
+                      }
+                      className="rounded bg-[#24243a] p-0.5 text-white hover:bg-[#6c5ce7]"
+                    >
+                      <Plus size={12} />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={120}
+                  step={5}
+                  value={Math.round(wordSpacing * 100)}
+                  onChange={(e) =>
+                    updateSelectedLines({
+                      wordSpacing: parseInt(e.target.value, 10) / 100,
+                    })
+                  }
+                  className="w-full accent-[#6c5ce7]"
+                />
+              </div>
+
+              {/* Letter Spacing */}
+              <div>
+                <div className="mb-1 flex items-center justify-between text-xs text-[#a0a0b8]">
+                  <span>Letter Space</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="Decrease letter spacing"
+                      onClick={() =>
+                        updateSelectedLines({
+                          letterSpacing: clampNum(letterSpacing - 1, -2, 12),
+                        })
+                      }
+                      className="rounded bg-[#24243a] p-0.5 text-white hover:bg-[#6c5ce7]"
+                    >
+                      <Minus size={12} />
+                    </button>
+                    <span className="w-10 text-center text-[11px] font-medium text-white">
+                      {letterSpacing}px
+                    </span>
+                    <button
+                      type="button"
+                      title="Increase letter spacing"
+                      onClick={() =>
+                        updateSelectedLines({
+                          letterSpacing: clampNum(letterSpacing + 1, -2, 12),
+                        })
+                      }
+                      className="rounded bg-[#24243a] p-0.5 text-white hover:bg-[#6c5ce7]"
+                    >
+                      <Plus size={12} />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={-2}
+                  max={12}
+                  step={1}
+                  value={letterSpacing}
+                  onChange={(e) =>
+                    updateSelectedLines({
+                      letterSpacing: parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="w-full accent-[#6c5ce7]"
+                />
+              </div>
+
+              {/* Line Spacing */}
+              <div>
+                <div className="mb-1 flex items-center justify-between text-xs text-[#a0a0b8]">
+                  <span>Line Space</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="Decrease line spacing"
+                      onClick={() =>
+                        updateSelectedLines({
+                          lineSpacing: Number(
+                            clampNum(lineSpacing - 0.1, 0.9, 2.2).toFixed(2)
+                          ),
+                        })
+                      }
+                      className="rounded bg-[#24243a] p-0.5 text-white hover:bg-[#6c5ce7]"
+                    >
+                      <Minus size={12} />
+                    </button>
+                    <span className="w-10 text-center text-[11px] font-medium text-white">
+                      {lineSpacing.toFixed(1)}x
+                    </span>
+                    <button
+                      type="button"
+                      title="Increase line spacing"
+                      onClick={() =>
+                        updateSelectedLines({
+                          lineSpacing: Number(
+                            clampNum(lineSpacing + 0.1, 0.9, 2.2).toFixed(2)
+                          ),
+                        })
+                      }
+                      className="rounded bg-[#24243a] p-0.5 text-white hover:bg-[#6c5ce7]"
+                    >
+                      <Plus size={12} />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={90}
+                  max={220}
+                  step={5}
+                  value={Math.round(lineSpacing * 100)}
+                  onChange={(e) =>
+                    updateSelectedLines({
+                      lineSpacing: parseInt(e.target.value, 10) / 100,
+                    })
+                  }
+                  className="w-full accent-[#6c5ce7]"
+                />
+              </div>
+            </div>
+
+            {/* Y Offset */}
+            <div>
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-[#a0a0b8]">
+                <span className="flex items-center gap-1.5">
+                  <MoveVertical size={12} /> Y Position
+                </span>
+                <span className="text-white">
+                  {primaryLine.yOffsetPercent}%
+                </span>
+              </label>
+              <input
+                type="range"
+                min={5}
+                max={80}
+                value={primaryLine.yOffsetPercent}
+                onChange={(e) =>
+                  updateSelectedLines({
+                    yOffsetPercent: parseInt(e.target.value, 10),
+                  })
+                }
+                className="w-full accent-[#6c5ce7]"
+              />
+            </div>
+
+            {/* Text Alignment */}
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-[#a0a0b8]">
+                Alignment
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {ALIGN_OPTIONS.map(({ value, icon: Icon, label }) => (
+                  <button
+                    key={value}
+                    onClick={() => updateSelectedLines({ textAlign: value })}
+                    title={label}
+                    className={`flex items-center justify-center rounded-md py-1.5 ${
+                      textAlign === value
+                        ? 'bg-[#6c5ce7] text-white'
+                        : 'bg-[#24243a] text-[#a0a0b8] hover:text-white'
+                    }`}
+                  >
+                    <Icon size={14} />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Outline / Stroke & Shadow */}
+            <div className="space-y-2.5">
+              <div>
+                <label className="mb-1 flex justify-between text-xs font-medium text-[#a0a0b8]">
+                  <span>Outline Thickness</span>
+                  <span className="text-white">{strokeWidth}px</span>
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={8}
+                  value={strokeWidth}
+                  onChange={(e) =>
+                    updateSelectedLines({
+                      strokeWidth: parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="w-full accent-[#6c5ce7]"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between text-xs text-[#a0a0b8]">
+                <span>Drop Shadow</span>
+                <input
+                  type="checkbox"
+                  checked={shadowEnabled}
+                  onChange={(e) =>
+                    updateSelectedLines({ shadowEnabled: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-[#6c5ce7]"
+                />
+              </label>
+            </div>
+
+            {/* Caption Background Bar */}
+            <div className="space-y-2">
+              <label className="flex justify-between text-xs font-medium text-[#a0a0b8]">
+                <span>Caption Box Opacity</span>
+                <span className="text-white">
+                  {Math.round(bgOpacity * 100)}%
+                </span>
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(bgOpacity * 100)}
+                onChange={(e) =>
+                  updateSelectedLines({
+                    backgroundOpacity: parseInt(e.target.value, 10) / 100,
+                  })
+                }
+                className="w-full accent-[#6c5ce7]"
+              />
+            </div>
+
+            {/* Colors */}
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#a0a0b8]">
+                <Palette size={12} /> Colors
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex cursor-pointer items-center gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
+                  <input
+                    type="color"
+                    value={primaryLine.textColor}
+                    onChange={(e) =>
+                      updateSelectedLines({ textColor: e.target.value })
+                    }
+                    className="h-6 w-6 cursor-pointer rounded border border-[#2a2a3e] bg-transparent"
+                  />
+                  <span className="text-xs text-[#a0a0b8]">Text</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
+                  <input
+                    type="color"
+                    value={primaryLine.highlightColor}
+                    onChange={(e) =>
+                      updateSelectedLines({
+                        highlightColor: e.target.value,
+                      })
+                    }
+                    className="h-6 w-6 cursor-pointer rounded border border-[#2a2a3e] bg-transparent"
+                  />
+                  <span className="text-xs text-[#a0a0b8]">Highlight</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
+                  <input
+                    type="color"
+                    value={primaryLine.strokeColor}
+                    onChange={(e) =>
+                      updateSelectedLines({ strokeColor: e.target.value })
+                    }
+                    className="h-6 w-6 cursor-pointer rounded border border-[#2a2a3e] bg-transparent"
+                  />
+                  <span className="text-xs text-[#a0a0b8]">Outline</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
+                  <input
+                    type="color"
+                    value={bgColor}
+                    onChange={(e) =>
+                      updateSelectedLines({
+                        backgroundColor: e.target.value,
+                        backgroundOpacity: bgOpacity > 0 ? bgOpacity : 0.65,
+                      })
+                    }
+                    className="h-6 w-6 cursor-pointer rounded border border-[#2a2a3e] bg-transparent"
+                  />
+                  <span className="text-xs text-[#a0a0b8]">Box BG</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-12 space-y-3 text-center text-sm text-[#4a4a6a]">
+            <p>
+              Select a subtitle line
+              <br />
+              to edit its style
+            </p>
+            {totalLines > 0 && (
+              <button
+                type="button"
+                onClick={onSelectAllLines}
+                className="rounded-md bg-[#6c5ce7] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#7c6cf7]"
+              >
+                Select All ({totalLines})
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Actions footer */}
+      <div className="space-y-1.5 border-t border-[#2a2a3e] px-3 py-3">
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            onClick={handleFirebaseSave}
+            className="flex items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
+          >
+            <Save size={12} /> Save
+          </button>
+          <button
+            onClick={handleFirebaseLoad}
+            className="flex items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
+          >
+            <FolderOpen size={12} /> Load
+          </button>
+          <button
+            onClick={() => srtInputRef.current?.click()}
+            className="flex items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
+          >
+            <FileUp size={12} /> SRT ↑
+          </button>
+          <button
+            onClick={handleSrtExport}
+            className="flex items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
+          >
+            <FileDown size={12} /> SRT ↓
+          </button>
+        </div>
+        <button
+          onClick={handleJsonDownload}
+          className="flex w-full items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
+        >
+          <FileDown size={12} /> JSON Download
+        </button>
+        <button
+          onClick={onOpenExportModal}
+          className="flex w-full items-center justify-center gap-2 rounded-md bg-[#6c5ce7] px-3 py-2 text-sm font-medium text-white hover:bg-[#7c6cf7]"
+        >
+          <Film size={15} />
+          Export MP4 / Files
+        </button>
+        <input
+          ref={srtInputRef}
+          type="file"
+          accept=".srt"
+          onChange={handleSrtImport}
+          className="hidden"
+        />
+      </div>
+    </div>
+  );
+};
+
+export default StyleInspectorPane;
