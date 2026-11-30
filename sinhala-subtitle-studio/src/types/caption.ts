@@ -9,7 +9,11 @@ export type AnimationPreset =
   | 'box'
   | 'bounce'
   | 'slideUp'
-  | 'wave';
+  | 'wave'
+  | 'neonSplit'
+  | 'handwritten'
+  | 'monoBox'
+  | 'editorialSerif';
 
 /** Supported aspect ratios */
 export type AspectRatioMode = '9:16' | '4:5' | '16:9';
@@ -60,6 +64,26 @@ export const ANIMATION_PRESETS: AnimationPresetOption[] = [
   { id: 'slideUp', label: 'Slide Up', description: 'Cinematic glide reveal' },
   { id: 'typewriter', label: 'Typewriter', description: 'Word reveal with cursor' },
   { id: 'wave', label: 'Wave', description: 'Smooth rhythmic ripple' },
+  {
+    id: 'neonSplit',
+    label: 'Neon Split',
+    description: 'White lead line + giant slanted neon glow accent',
+  },
+  {
+    id: 'handwritten',
+    label: 'Handwritten',
+    description: 'Airy slanted handwritten script captions',
+  },
+  {
+    id: 'monoBox',
+    label: 'Mono Label',
+    description: 'Sharp solid editorial box with tracked mono text',
+  },
+  {
+    id: 'editorialSerif',
+    label: 'Editorial Serif',
+    description: 'Classic serif paired with italic accent tier',
+  },
 ];
 
 /** A single word with its timing window (never split mid-character) */
@@ -99,6 +123,10 @@ export interface CaptionLine {
   letterSpacing?: number;
   /** Optional line spacing multiplier for wrapped lines (default: 1.25) */
   lineSpacing?: number;
+  /** Optional AI Depth Caption effect — places text behind the foreground person/subject (default: false) */
+  depthEffect?: boolean;
+  /** Optional foreground mask sensitivity threshold 0.2–0.8 (default: 0.45) */
+  depthThreshold?: number;
 }
 
 /** Style-only subset of CaptionLine for templates & bulk apply */
@@ -119,6 +147,8 @@ export type CaptionStyleConfig = Pick<
   | 'wordSpacing'
   | 'letterSpacing'
   | 'lineSpacing'
+  | 'depthEffect'
+  | 'depthThreshold'
 >;
 
 /** Full video project state */

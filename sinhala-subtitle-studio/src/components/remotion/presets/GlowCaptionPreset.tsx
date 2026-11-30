@@ -7,6 +7,7 @@ import {
   DEFAULT_LINE_SPACING,
   DEFAULT_WORD_SPACING_EM,
   getCaptionContainerStyle,
+  hexToRgba,
   type PresetProps,
 } from './presetTypes';
 
@@ -67,12 +68,15 @@ const GlowCaptionPreset: React.FC<PresetProps> = ({
             ? 0.3
             : 0;
 
-        const baseShadow = shadowEnabled ? ', 0 2px 8px rgba(0,0,0,0.6)' : '';
+        const darkEdge = shadowEnabled
+          ? '0 2px 4px rgba(0,0,0,0.88), 0 4px 12px rgba(0,0,0,0.62)'
+          : '';
+        const neonHalo = `0 0 ${Math.round(14 * glowIntensity)}px ${hexToRgba(highlightColor, 0.52)}, 0 0 ${Math.round(34 * glowIntensity)}px ${hexToRgba(highlightColor, 0.3)}`;
         const shadow = isActive
-          ? `0 0 ${20 * glowIntensity}px ${highlightColor}, 0 0 ${40 * glowIntensity}px ${highlightColor}${baseShadow}`
-          : shadowEnabled
-            ? '0 2px 8px rgba(0,0,0,0.6)'
-            : 'none';
+          ? darkEdge
+            ? `${darkEdge}, ${neonHalo}`
+            : neonHalo
+          : darkEdge || 'none';
 
         return (
           <span

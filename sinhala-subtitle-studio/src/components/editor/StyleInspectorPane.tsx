@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Palette,
   Type,
@@ -20,6 +20,8 @@ import {
   CheckSquare,
   Minus,
   Plus,
+  Loader2,
+  UserCheck,
 } from 'lucide-react';
 import {
   ANIMATION_PRESETS,
@@ -36,6 +38,10 @@ import {
   saveProjectToFirestore,
   loadProjectFromFirestore,
 } from '@/lib/firebase';
+import {
+  subscribeDepthModelStatus,
+  type DepthModelStatus,
+} from '@/lib/depthSegmentation';
 
 interface StyleInspectorPaneProps {
   project: VideoProject;
@@ -66,6 +72,16 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
 }) => {
   const srtInputRef = useRef<HTMLInputElement>(null);
   const [appliedAllFeedback, setAppliedAllFeedback] = useState(false);
+  const [depthModelStatus, setDepthModelStatus] =
+    useState<DepthModelStatus>('idle');
+  const [depthModelError, setDepthModelError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeDepthModelStatus((status, err) => {
+      setDepthModelStatus(status);
+      setDepthModelError(err);
+    });
+  }, []);
 
   const selectedSet = new Set(selectedLineIds);
   const selectedLines = project.lines.filter((l) => selectedSet.has(l.id));
@@ -115,6 +131,8 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
       wordSpacing: primaryLine.wordSpacing ?? 0.35,
       letterSpacing: primaryLine.letterSpacing ?? 0,
       lineSpacing: primaryLine.lineSpacing ?? 1.25,
+      depthEffect: primaryLine.depthEffect ?? false,
+      depthThreshold: primaryLine.depthThreshold ?? 0.45,
     };
 
     onUpdateProject((prev) => ({
@@ -203,6 +221,8 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   const wordSpacing = primaryLine?.wordSpacing ?? 0.35;
   const letterSpacing = primaryLine?.letterSpacing ?? 0;
   const lineSpacing = primaryLine?.lineSpacing ?? 1.25;
+  const depthEffect = primaryLine?.depthEffect ?? false;
+  const depthThreshold = primaryLine?.depthThreshold ?? 0.45;
 
   const clampNum = (v: number, min: number, max: number) =>
     Math.max(min, Math.min(max, v));
@@ -304,9 +324,109 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                     <span className="truncate text-[11px] font-medium text-white">
                       {tpl.name}
                     </span>
+                    {tpl.badgeText && (
+                      <span className="ml-auto flex-shrink-0 rounded bg-[#6c5ce7]/25 px-1 py-0.5 text-[8px] font-bold uppercase tracking-wide text-[#c7c0ff]">
+                        {tpl.badgeText}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Depth Caption Effect (Behind Subject / Person) */}
+            <div className="space-y-2.5 rounded-lg border border-[#6c5ce7]/35 bg-[#141422] p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <UserCheck size={13} className="text-[#8b7ef8]" />
+                  <span className="text-xs font-semibold text-white">
+                    Depth Caption
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={depthEffect}
+                  onClick={() =>
+                    updateSelectedLines({
+                      depthEffect: !depthEffect,
+                      depthThreshold,
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${
+                    depthEffect ? 'bg-[#6c5ce7]' : 'bg-[#2a2a3e]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      depthEffect ? 'translate-x-4' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[10px] leading-relaxed text-[#a0a0b8]">
+                AI segments the person so captions tuck seamlessly behind their head &amp; body.
+              </p>
+
+              {depthEffect && (
+                <div className="space-y-2 pt-1">
+                  {!project.videoUrl ? (
+                    <div className="rounded bg-amber-500/10 px-2 py-1.5 text-[10px] text-amber-200">
+                      Upload a video with a person to preview Depth Caption.
+                    </div>
+                  ) : depthModelStatus === 'loading' ? (
+                    <div className="flex items-center gap-1.5 rounded bg-[#6c5ce7]/15 px-2 py-1.5 text-[10px] text-[#c7c0ff]">
+                      <Loader2 size={11} className="animate-spin" />
+                      <span>Loading AI Depth mask…</span>
+                    </div>
+                  ) : depthModelStatus === 'error' ? (
+                    <div className="rounded bg-red-500/10 px-2 py-1.5 text-[10px] text-red-200">
+                      {depthModelError || 'Depth model failed to load.'}
+                    </div>
+                  ) : (
+                    <div className="rounded bg-emerald-500/10 px-2 py-1 text-[10px] text-emerald-300">
+                      AI Subject Mask Active
+                    </div>
+                  )}
+
+                  {/* Edge Cutoff / Sensitivity */}
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-[#a0a0b8]">
+                      <span>Mask Tightness</span>
+                      <span className="text-white">
+                        {Math.round(depthThreshold * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={20}
+                      max={80}
+                      step={5}
+                      value={Math.round(depthThreshold * 100)}
+                      onChange={(e) =>
+                        updateSelectedLines({
+                          depthThreshold: parseInt(e.target.value, 10) / 100,
+                        })
+                      }
+                      className="w-full accent-[#6c5ce7]"
+                    />
+                  </div>
+
+                  {/* Quick Behind-Head Placement */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSelectedLines({
+                        yOffsetPercent: 72,
+                        fontSize: Math.max(primaryLine.fontSize, 110),
+                      })
+                    }
+                    className="w-full rounded-md bg-[#24243a] px-2 py-1 text-[11px] font-medium text-[#d6d1ff] hover:bg-[#6c5ce7] hover:text-white"
+                  >
+                    Place Behind Head (Top)
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Animation Preset (8 word-level Sinhala animations) */}
@@ -370,7 +490,7 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
               <input
                 type="range"
                 min={24}
-                max={120}
+                max={180}
                 value={primaryLine.fontSize}
                 onChange={(e) =>
                   updateSelectedLines({
@@ -570,8 +690,8 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
               </label>
               <input
                 type="range"
-                min={5}
-                max={80}
+                min={4}
+                max={86}
                 value={primaryLine.yOffsetPercent}
                 onChange={(e) =>
                   updateSelectedLines({

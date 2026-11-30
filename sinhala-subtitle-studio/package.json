@@ -9,6 +9,7 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
     "@remotion/player": "^4.0.242",
     "firebase": "^11.1.0",
     "lucide-react": "^0.468.0",

@@ -106,6 +106,8 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
       wordSpacing: lastLine?.wordSpacing ?? 0.35,
       letterSpacing: lastLine?.letterSpacing ?? 0,
       lineSpacing: lastLine?.lineSpacing ?? 1.25,
+      depthEffect: lastLine?.depthEffect ?? false,
+      depthThreshold: lastLine?.depthThreshold ?? 0.45,
     };
 
     onUpdateProject((prev) => ({
@@ -384,7 +386,12 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   className="w-14 rounded border border-[#2a2a3e] bg-[#0f0f14] px-1.5 py-0.5 text-xs text-white"
                 />
-                <span className="ml-auto text-[10px] uppercase">
+                <span className="ml-auto flex items-center gap-1 text-[10px] uppercase">
+                  {line.depthEffect && (
+                    <span className="rounded bg-[#6c5ce7]/30 px-1 py-0.5 text-[9px] font-bold text-[#c7c0ff]">
+                      3D
+                    </span>
+                  )}
                   {line.preset}
                 </span>
                 <button

@@ -18,6 +18,27 @@ export interface PresetProps {
   wordSpacing?: number;
   letterSpacing?: number;
   lineSpacing?: number;
+  backgroundColor?: string;
+  backgroundOpacity?: number;
+}
+
+/**
+ * Splits whole words into two visual tiers (lead words on top, emphasis words on bottom)
+ * without ever splitting a Sinhala word mid-character.
+ */
+export function splitWordsIntoTiers(words: WordToken[]): {
+  topWords: WordToken[];
+  accentWords: WordToken[];
+} {
+  if (words.length <= 1) {
+    return { topWords: [], accentWords: words };
+  }
+  const splitAt =
+    words.length <= 3 ? words.length - 1 : Math.ceil(words.length / 2);
+  return {
+    topWords: words.slice(0, splitAt),
+    accentWords: words.slice(splitAt),
+  };
 }
 
 export function alignToJustify(
@@ -26,6 +47,23 @@ export function alignToJustify(
   if (textAlign === 'left') return 'flex-start';
   if (textAlign === 'right') return 'flex-end';
   return 'center';
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(255, 255, 255, ${alpha})`;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 /**

@@ -1,10 +1,15 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
+import type { ImageSegmenter } from '@mediapipe/tasks-vision';
 import {
   ASPECT_DIMENSIONS,
   type CaptionLine,
   type VideoProject,
   type WordToken,
 } from '@/types/caption';
+import {
+  getDepthSegmenter,
+  renderForegroundCutout,
+} from '@/lib/depthSegmentation';
 
 export type ExportQuality = '1080p' | '720p';
 
@@ -115,6 +120,342 @@ interface MeasuredWord {
   word: WordToken;
   index: number;
   width: number;
+  displayText?: string;
+}
+
+function splitWordsIntoTiers(words: WordToken[]): {
+  topWords: WordToken[];
+  accentWords: WordToken[];
+} {
+  if (words.length <= 1) {
+    return { topWords: [], accentWords: words };
+  }
+  const splitAt =
+    words.length <= 3 ? words.length - 1 : Math.ceil(words.length / 2);
+  return {
+    topWords: words.slice(0, splitAt),
+    accentWords: words.slice(splitAt),
+  };
+}
+
+function setCanvasLetterSpacing(
+  ctx: CanvasRenderingContext2D,
+  px: number
+): void {
+  if ('letterSpacing' in ctx) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+      `${px}px`;
+  }
+}
+
+/**
+ * Dedicated Canvas 2D renderer for two-tier modern presets:
+ * - 'neonSplit' ("reach the" white bold + "unlimited" giant slanted neon glow)
+ * - 'editorialSerif' ("Start with" upright white serif + "an idea" golden italic serif / "Creative")
+ */
+function drawTieredCaptionLine(
+  ctx: CanvasRenderingContext2D,
+  line: CaptionLine,
+  currentSec: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  scaleFactor: number
+): void {
+  const isNeon = line.preset === 'neonSplit';
+  const baseFontSize = Math.round(line.fontSize * scaleFactor);
+  const strokeWidth = (line.strokeWidth ?? 0) * scaleFactor;
+  const shadowEnabled = line.shadowEnabled ?? true;
+  const bgOpacity = line.backgroundOpacity ?? 0;
+  const bgColor = line.backgroundColor ?? '#000000';
+  const align = line.textAlign ?? 'center';
+  const letterSpacingPx = (line.letterSpacing ?? 0) * scaleFactor;
+  const lineSpacing = line.lineSpacing ?? 1.08;
+  const wordSpacingEm = line.wordSpacing ?? 0.34;
+  const sideMargin = canvasWidth * 0.06;
+  const maxContentWidth =
+    canvasWidth - sideMargin * 2 - (bgOpacity > 0 ? 52 * scaleFactor : 0);
+
+  const { topWords, accentWords } = splitWordsIntoTiers(line.words);
+  const isSingleWordHeadline = !isNeon && line.words.length === 1;
+
+  const topFontSize = isNeon ? Math.round(baseFontSize * 0.78) : baseFontSize;
+  const accentFontSize = isNeon
+    ? Math.round(baseFontSize * 1.24)
+    : isSingleWordHeadline
+      ? baseFontSize
+      : Math.round(baseFontSize * 1.04);
+
+  const topFontStr = isNeon
+    ? `800 ${topFontSize}px "Montserrat", "${line.fontFamily}", "Noto Sans Sinhala", sans-serif`
+    : `600 ${topFontSize}px "Playfair Display", "${line.fontFamily}", "Abhaya Libre", "Noto Serif Sinhala", Georgia, serif`;
+
+  const accentFontStr = isNeon
+    ? `800 ${accentFontSize}px "Montserrat", "${line.fontFamily}", "Noto Sans Sinhala", sans-serif`
+    : `italic 600 ${accentFontSize}px "Playfair Display", "${line.fontFamily}", "Abhaya Libre", "Noto Serif Sinhala", Georgia, serif`;
+
+  const measureTierRows = (
+    tierWords: WordToken[],
+    fontStr: string,
+    tierFontSize: number,
+    gapEm: number
+  ) => {
+    ctx.font = fontStr;
+    setCanvasLetterSpacing(ctx, letterSpacingPx);
+    const gap = Math.max(0, Math.round(tierFontSize * gapEm));
+    const rows: MeasuredWord[][] = [];
+    let row: MeasuredWord[] = [];
+    let rowW = 0;
+
+    tierWords.forEach((word, idx) => {
+      const w = ctx.measureText(word.text).width;
+      const item: MeasuredWord = { word, index: idx, width: w };
+      const added = row.length === 0 ? w : gap + w;
+      if (row.length > 0 && rowW + added > maxContentWidth) {
+        rows.push(row);
+        row = [item];
+        rowW = w;
+      } else {
+        row.push(item);
+        rowW += added;
+      }
+    });
+    if (row.length > 0) rows.push(row);
+
+    const rowWidths = rows.map(
+      (r) =>
+        r.reduce((s, it) => s + it.width, 0) + Math.max(0, r.length - 1) * gap
+    );
+    const rowH = Math.round(tierFontSize * 1.08);
+    return { rows, rowWidths, gap, rowH };
+  };
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
+
+  const topLayout =
+    topWords.length > 0
+      ? measureTierRows(topWords, topFontStr, topFontSize, wordSpacingEm)
+      : null;
+  const accentLayout =
+    accentWords.length > 0
+      ? measureTierRows(
+          accentWords,
+          accentFontStr,
+          accentFontSize,
+          isNeon ? wordSpacingEm * 0.9 : wordSpacingEm
+        )
+      : null;
+
+  const tierGap =
+    topLayout && accentLayout
+      ? isNeon
+        ? Math.max(
+            -Math.round(baseFontSize * 0.12),
+            Math.round(baseFontSize * (lineSpacing - 1.12))
+          )
+        : Math.max(0, Math.round(baseFontSize * Math.max(0, lineSpacing - 1.02)))
+      : 0;
+
+  const topHeight = topLayout ? topLayout.rows.length * topLayout.rowH : 0;
+  const accentHeight = accentLayout
+    ? accentLayout.rows.length * accentLayout.rowH
+    : 0;
+  const totalHeight = topHeight + tierGap + accentHeight;
+  const maxWidth = Math.max(
+    ...(topLayout?.rowWidths ?? [0]),
+    ...(accentLayout?.rowWidths ?? [0])
+  );
+
+  const bgPadX = bgOpacity > 0 ? 26 * scaleFactor : 0;
+  const bgPadY = bgOpacity > 0 ? 14 * scaleFactor : 0;
+  const boxWidth = maxWidth + bgPadX * 2;
+  const boxHeight = totalHeight + bgPadY * 2;
+
+  const bottomY = canvasHeight * (1 - line.yOffsetPercent / 100);
+  const boxTopY = bottomY - boxHeight;
+
+  let boxLeftX = (canvasWidth - boxWidth) / 2;
+  if (align === 'left') boxLeftX = sideMargin;
+  if (align === 'right') boxLeftX = canvasWidth - sideMargin - boxWidth;
+
+  const lineElapsed = Math.max(
+    0,
+    currentSec - (line.words[0]?.startSec ?? line.startSec)
+  );
+  const entrance = isNeon
+    ? clamp(lineElapsed / 0.16, 0, 1)
+    : easeOutCubic(lineElapsed / 0.26);
+  const entranceSlideY = isNeon ? 0 : (1 - entrance) * 14 * scaleFactor;
+
+  ctx.globalAlpha = entrance;
+
+  if (bgOpacity > 0) {
+    ctx.save();
+    ctx.fillStyle = hexToRgba(bgColor, bgOpacity);
+    drawRoundedRect(
+      ctx,
+      boxLeftX,
+      boxTopY + entranceSlideY,
+      boxWidth,
+      boxHeight,
+      18 * scaleFactor
+    );
+    ctx.fill();
+    ctx.restore();
+  }
+
+  let currentY = boxTopY + bgPadY + entranceSlideY;
+
+  // Draw Top Tier
+  if (topLayout) {
+    ctx.font = topFontStr;
+    setCanvasLetterSpacing(ctx, letterSpacingPx);
+    topLayout.rows.forEach((row, rIdx) => {
+      const rw = topLayout.rowWidths[rIdx];
+      let cursorX = boxLeftX + bgPadX + (maxWidth - rw) / 2;
+      if (align === 'left') cursorX = boxLeftX + bgPadX;
+      if (align === 'right') cursorX = boxLeftX + bgPadX + (maxWidth - rw);
+      const centerY = currentY + rIdx * topLayout.rowH + topLayout.rowH / 2;
+
+      for (const item of row) {
+        const isActive =
+          currentSec >= item.word.startSec && currentSec < item.word.endSec;
+        const elapsed = Math.max(0, currentSec - item.word.startSec);
+        const scale = isActive
+          ? isNeon
+            ? 1 + 0.05 * springCurve(elapsed)
+            : 1.03
+          : 1;
+
+        ctx.save();
+        ctx.translate(cursorX + item.width / 2, centerY);
+        ctx.scale(scale, scale);
+
+        if (shadowEnabled) {
+          ctx.shadowColor = 'rgba(0,0,0,0.6)';
+          ctx.shadowBlur = 16 * scaleFactor;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 4 * scaleFactor;
+        }
+
+        if (strokeWidth > 0) {
+          ctx.strokeStyle = line.strokeColor;
+          ctx.lineWidth = strokeWidth * 2;
+          ctx.strokeText(item.word.text, -item.width / 2, 0);
+        }
+
+        ctx.fillStyle = line.textColor;
+        ctx.fillText(item.word.text, -item.width / 2, 0);
+        ctx.restore();
+
+        cursorX += item.width + topLayout.gap;
+      }
+    });
+    currentY += topHeight + tierGap;
+  }
+
+  // Draw Accent / Bottom Tier
+  if (accentLayout) {
+    ctx.font = accentFontStr;
+    setCanvasLetterSpacing(ctx, letterSpacingPx);
+    const accentColor = isSingleWordHeadline
+      ? line.textColor
+      : line.highlightColor;
+    const hasWarmAccent =
+      !isSingleWordHeadline &&
+      line.highlightColor.toLowerCase() !== line.textColor.toLowerCase();
+
+    accentLayout.rows.forEach((row, rIdx) => {
+      const rw = accentLayout.rowWidths[rIdx];
+      let cursorX = boxLeftX + bgPadX + (maxWidth - rw) / 2;
+      if (align === 'left') cursorX = boxLeftX + bgPadX;
+      if (align === 'right') cursorX = boxLeftX + bgPadX + (maxWidth - rw);
+      const centerY =
+        currentY + rIdx * accentLayout.rowH + accentLayout.rowH / 2;
+
+      for (const item of row) {
+        const isActive =
+          currentSec >= item.word.startSec && currentSec < item.word.endSec;
+        const elapsed = Math.max(0, currentSec - item.word.startSec);
+        const scale = isActive
+          ? isNeon
+            ? 1 + 0.06 * springCurve(elapsed)
+            : 1.04
+          : 1;
+        const skew = isNeon ? -0.16 : 0;
+
+        ctx.save();
+        ctx.translate(cursorX + item.width / 2, centerY);
+        if (skew !== 0) {
+          ctx.transform(scale, 0, skew * scale, scale, 0, 0);
+        } else {
+          ctx.scale(scale, scale);
+        }
+
+        if (isNeon) {
+          const glowPower = isActive ? 1.18 : 0.9;
+          // 1. Wide soft translucent ambient aura behind the text
+          ctx.save();
+          ctx.shadowColor = hexToRgba(accentColor, 0.28);
+          ctx.shadowBlur = 36 * glowPower * scaleFactor;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 0;
+          ctx.fillStyle = accentColor;
+          ctx.fillText(item.word.text, -item.width / 2, 0);
+          ctx.restore();
+
+          // 2. Tighter soft translucent neon bloom
+          ctx.save();
+          ctx.shadowColor = hexToRgba(accentColor, 0.48);
+          ctx.shadowBlur = 14 * glowPower * scaleFactor;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 0;
+          ctx.fillStyle = accentColor;
+          ctx.fillText(item.word.text, -item.width / 2, 0);
+          ctx.restore();
+
+          // 3. Crisp dark edge separation so letter counters stay sharp
+          if (shadowEnabled) {
+            ctx.shadowColor = 'rgba(0,0,0,0.88)';
+            ctx.shadowBlur = 5 * scaleFactor;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 2 * scaleFactor;
+          }
+        } else if (hasWarmAccent) {
+          ctx.shadowColor = hexToRgba(accentColor, 0.45);
+          ctx.shadowBlur = 16 * scaleFactor;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 2 * scaleFactor;
+        } else if (shadowEnabled) {
+          ctx.shadowColor = 'rgba(0,0,0,0.45)';
+          ctx.shadowBlur = 18 * scaleFactor;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 5 * scaleFactor;
+        }
+
+        if (strokeWidth > 0) {
+          ctx.strokeStyle = line.strokeColor;
+          ctx.lineWidth = strokeWidth * 2;
+          ctx.strokeText(item.word.text, -item.width / 2, 0);
+        }
+
+        // Crisp clean fill on top without shadow bleed
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.fillStyle = accentColor;
+        ctx.fillText(item.word.text, -item.width / 2, 0);
+        ctx.restore();
+
+        cursorX += item.width + accentLayout.gap;
+      }
+    });
+  }
+
+  ctx.restore();
 }
 
 /**
@@ -132,21 +473,52 @@ function drawCaptionLine(
 ): void {
   if (line.words.length === 0) return;
 
-  const fontSize = Math.round(line.fontSize * scaleFactor);
-  const strokeWidth = (line.strokeWidth ?? 2) * scaleFactor;
-  const shadowEnabled = line.shadowEnabled ?? true;
-  const bgOpacity = line.backgroundOpacity ?? 0;
-  const bgColor = line.backgroundColor ?? '#000000';
+  if (line.preset === 'neonSplit' || line.preset === 'editorialSerif') {
+    drawTieredCaptionLine(
+      ctx,
+      line,
+      currentSec,
+      canvasWidth,
+      canvasHeight,
+      scaleFactor
+    );
+    return;
+  }
+
+  const isHandwritten = line.preset === 'handwritten';
+  const isMonoBox = line.preset === 'monoBox';
+  const fontSize = Math.round(
+    line.fontSize * (isHandwritten ? 1.08 : 1) * scaleFactor
+  );
+  const strokeWidth = (line.strokeWidth ?? (isHandwritten || isMonoBox ? 0 : 2)) * scaleFactor;
+  const shadowEnabled = line.shadowEnabled ?? !isMonoBox;
+  const bgOpacity = isMonoBox
+    ? (line.backgroundOpacity ?? 0) > 0
+      ? (line.backgroundOpacity ?? 1)
+      : 1
+    : (line.backgroundOpacity ?? 0);
+  const bgColor = isMonoBox
+    ? (line.backgroundOpacity ?? 0) > 0
+      ? (line.backgroundColor ?? '#FFFFFF')
+      : '#FFFFFF'
+    : (line.backgroundColor ?? '#000000');
   const align = line.textAlign ?? 'center';
-  const letterSpacingPx = (line.letterSpacing ?? 0) * scaleFactor;
+  const defaultTracking = isMonoBox ? 4 : isHandwritten ? 3 : 0;
+  const letterSpacingPx =
+    ((line.letterSpacing ?? 0) !== 0
+      ? (line.letterSpacing ?? 0)
+      : defaultTracking) * scaleFactor;
   const lineSpacing = line.lineSpacing ?? 1.25;
 
   ctx.save();
-  ctx.font = `700 ${fontSize}px "${line.fontFamily}", "Noto Sans Sinhala", sans-serif`;
-  if ('letterSpacing' in ctx) {
-    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
-      `${letterSpacingPx}px`;
+  if (isHandwritten) {
+    ctx.font = `italic 700 ${fontSize}px "Caveat", "${line.fontFamily}", "Maname", "Noto Sans Sinhala", cursive`;
+  } else if (isMonoBox) {
+    ctx.font = `500 ${fontSize}px "Space Mono", "${line.fontFamily}", "Yaldevi", "Noto Sans Sinhala", monospace`;
+  } else {
+    ctx.font = `700 ${fontSize}px "${line.fontFamily}", "Noto Sans Sinhala", sans-serif`;
   }
+  setCanvasLetterSpacing(ctx, letterSpacingPx);
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
   ctx.lineJoin = 'round';
@@ -157,15 +529,19 @@ function drawCaptionLine(
   const extraEm =
     line.preset === 'bounce'
       ? 0.08
-      : line.preset === 'wave'
-        ? 0.06
-        : line.preset === 'glow'
-          ? 0.05
-          : line.preset === 'box'
-            ? 0.04
-            : line.preset === 'typewriter'
-              ? 0.04
-              : 0;
+      : line.preset === 'monoBox'
+        ? 0.08
+        : line.preset === 'handwritten'
+          ? 0.06
+          : line.preset === 'wave'
+            ? 0.06
+            : line.preset === 'glow'
+              ? 0.05
+              : line.preset === 'box'
+                ? 0.04
+                : line.preset === 'typewriter'
+                  ? 0.04
+                  : 0;
   const wordGap = Math.max(
     0,
     Math.round(fontSize * (baseWordSpacingEm + extraEm) + strokeWidth * 1.5)
@@ -173,15 +549,29 @@ function drawCaptionLine(
   const pillPadX = isPillPreset ? fontSize * 0.22 : 0;
   const pillPadY = isPillPreset ? fontSize * 0.12 : 0;
   const sideMargin = canvasWidth * 0.06;
-  const maxContentWidth =
-    canvasWidth - sideMargin * 2 - (bgOpacity > 0 ? 52 * scaleFactor : 0);
+  const bgPadX = isMonoBox
+    ? Math.round(fontSize * 0.95)
+    : bgOpacity > 0
+      ? 26 * scaleFactor
+      : 0;
+  const bgPadY = isMonoBox
+    ? Math.round(fontSize * 0.44)
+    : bgOpacity > 0
+      ? 14 * scaleFactor
+      : 0;
+  const maxContentWidth = canvasWidth - sideMargin * 2 - bgPadX * 2;
 
   // Measure every whole word and wrap into rows
-  const measured: MeasuredWord[] = line.words.map((word, index) => ({
-    word,
-    index,
-    width: ctx.measureText(word.text).width + pillPadX * 2,
-  }));
+  const measured: MeasuredWord[] = line.words.map((word, index) => {
+    const displayText =
+      isHandwritten || isMonoBox ? word.text.toUpperCase() : word.text;
+    return {
+      word,
+      index,
+      displayText,
+      width: ctx.measureText(displayText).width + pillPadX * 2,
+    };
+  });
 
   const rows: MeasuredWord[][] = [];
   let currentRow: MeasuredWord[] = [];
@@ -216,8 +606,6 @@ function drawCaptionLine(
   );
   const maxRowWidth = Math.max(...rowWidths, 0);
 
-  const bgPadX = bgOpacity > 0 ? 26 * scaleFactor : 0;
-  const bgPadY = bgOpacity > 0 ? 14 * scaleFactor : 0;
   const boxWidth = maxRowWidth + bgPadX * 2;
   const boxHeight = totalTextHeight + bgPadY * 2;
 
@@ -228,19 +616,34 @@ function drawCaptionLine(
   if (align === 'left') boxLeftX = sideMargin;
   if (align === 'right') boxLeftX = canvasWidth - sideMargin - boxWidth;
 
-  // Optional caption backdrop bar
+  // Optional caption backdrop bar (sharp 0px rectangle for monoBox)
   if (bgOpacity > 0) {
     ctx.save();
-    ctx.fillStyle = hexToRgba(bgColor, bgOpacity);
-    drawRoundedRect(
-      ctx,
-      boxLeftX,
-      boxTopY,
-      boxWidth,
-      boxHeight,
-      18 * scaleFactor
-    );
-    ctx.fill();
+    if (isMonoBox) {
+      const lineElapsed = Math.max(
+        0,
+        currentSec - (line.words[0]?.startSec ?? line.startSec)
+      );
+      ctx.globalAlpha = clamp(lineElapsed / 0.14, 0, 1);
+      if (shadowEnabled) {
+        ctx.shadowColor = 'rgba(0,0,0,0.35)';
+        ctx.shadowBlur = 30 * scaleFactor;
+        ctx.shadowOffsetY = 10 * scaleFactor;
+      }
+      ctx.fillStyle = hexToRgba(bgColor, bgOpacity);
+      ctx.fillRect(boxLeftX, boxTopY, boxWidth, boxHeight);
+    } else {
+      ctx.fillStyle = hexToRgba(bgColor, bgOpacity);
+      drawRoundedRect(
+        ctx,
+        boxLeftX,
+        boxTopY,
+        boxWidth,
+        boxHeight,
+        18 * scaleFactor
+      );
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -255,6 +658,7 @@ function drawCaptionLine(
 
     for (const item of row) {
       const { word, index, width } = item;
+      const textToDraw = item.displayText ?? word.text;
       const isActive =
         currentSec >= word.startSec && currentSec < word.endSec;
       const isPast = currentSec >= word.endSec;
@@ -345,6 +749,21 @@ function drawCaptionLine(
           }
           break;
         }
+        case 'handwritten': {
+          const p = hasAppeared ? easeOutCubic(elapsed / 0.24) : 0;
+          opacity = hasAppeared ? p : 0.18;
+          offsetY = (hasAppeared ? (1 - p) * 10 : 4) * scaleFactor;
+          scale = isActive ? 1.04 : 1;
+          fillColor = isActive ? line.highlightColor : line.textColor;
+          break;
+        }
+        case 'monoBox': {
+          opacity = hasAppeared
+            ? 0.4 + 0.6 * clamp(elapsed / 0.14, 0, 1)
+            : 0.35;
+          fillColor = isActive ? line.highlightColor : line.textColor;
+          break;
+        }
       }
 
       if (opacity > 0.01) {
@@ -393,13 +812,24 @@ function drawCaptionLine(
           ctx.restore();
         }
 
-        // Glow or drop shadow
+        // Glow (translucent aura behind crisp dark contrast edge) or drop shadow
         if (glowBlur > 0) {
-          ctx.shadowColor = line.highlightColor;
+          ctx.save();
+          ctx.shadowColor = hexToRgba(line.highlightColor, 0.45);
           ctx.shadowBlur = glowBlur;
           ctx.shadowOffsetX = 0;
           ctx.shadowOffsetY = 0;
-        } else if (shadowEnabled) {
+          ctx.fillStyle = fillColor;
+          ctx.fillText(textToDraw, drawX + pillPadX, 0);
+          ctx.restore();
+
+          if (shadowEnabled) {
+            ctx.shadowColor = 'rgba(0,0,0,0.88)';
+            ctx.shadowBlur = 5 * scaleFactor;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 2 * scaleFactor;
+          }
+        } else if (shadowEnabled && !isMonoBox) {
           ctx.shadowColor = 'rgba(0,0,0,0.68)';
           ctx.shadowBlur = 10 * scaleFactor;
           ctx.shadowOffsetX = 0;
@@ -410,12 +840,17 @@ function drawCaptionLine(
         if (strokeWidth > 0) {
           ctx.strokeStyle = line.strokeColor;
           ctx.lineWidth = strokeWidth * 2;
-          ctx.strokeText(word.text, drawX + pillPadX, 0);
+          ctx.strokeText(textToDraw, drawX + pillPadX, 0);
         }
 
-        // Fill text
+        // Crisp fill text
+        if (glowBlur > 0) {
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 0;
+        }
         ctx.fillStyle = fillColor;
-        ctx.fillText(word.text, drawX + pillPadX, 0);
+        ctx.fillText(textToDraw, drawX + pillPadX, 0);
 
         // Typewriter cursor bar
         if (drawCursor) {
@@ -648,14 +1083,25 @@ export async function exportProjectToMp4({
 
   onProgress?.({ percent: 2, stage: 'Loading Sinhala fonts…' });
 
-  // Ensure all bundled Sinhala fonts used in the project are loaded for Canvas 2D
+  // Ensure all bundled Sinhala & display fonts used in the project are loaded for Canvas 2D
   await document.fonts.ready;
   const usedFonts = Array.from(new Set(project.lines.map((l) => l.fontFamily)));
-  await Promise.all(
-    usedFonts.map((family) =>
+  const extraDisplayLoads = [
+    '800 60px "Montserrat"',
+    'italic 900 60px "Montserrat"',
+    '700 60px "Caveat"',
+    '500 60px "Space Mono"',
+    '600 60px "Playfair Display"',
+    'italic 600 60px "Playfair Display"',
+  ];
+  await Promise.all([
+    ...usedFonts.map((family) =>
       document.fonts.load(`700 60px "${family}"`).catch(() => undefined)
-    )
-  );
+    ),
+    ...extraDisplayLoads.map((spec) =>
+      document.fonts.load(spec).catch(() => undefined)
+    ),
+  ]);
 
   if (signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError');
 
@@ -741,6 +1187,32 @@ export async function exportProjectToMp4({
     throw new Error('Could not initialize 2D canvas context.');
   }
 
+  // Initialize AI Depth Caption segmenter if any line enables depthEffect on an uploaded video
+  const needsDepth = Boolean(
+    videoEl && project.lines.some((l) => l.depthEffect)
+  );
+  let depthSegmenter: ImageSegmenter | null = null;
+  let depthSrcCanvas: HTMLCanvasElement | null = null;
+  let depthSrcCtx: CanvasRenderingContext2D | null = null;
+  let depthFgCanvas: HTMLCanvasElement | null = null;
+
+  if (needsDepth) {
+    onProgress?.({ percent: 8, stage: 'Loading AI Depth segmentation model…' });
+    try {
+      depthSegmenter = await getDepthSegmenter();
+      depthSrcCanvas = document.createElement('canvas');
+      depthSrcCanvas.width = width;
+      depthSrcCanvas.height = height;
+      depthSrcCtx = depthSrcCanvas.getContext('2d');
+
+      depthFgCanvas = document.createElement('canvas');
+      depthFgCanvas.width = width;
+      depthFgCanvas.height = height;
+    } catch {
+      depthSegmenter = null;
+    }
+  }
+
   // Render and encode each video frame
   const frameDurationUs = Math.round(1_000_000 / fps);
   const keyFrameInterval = Math.max(1, fps * 2);
@@ -766,7 +1238,36 @@ export async function exportProjectToMp4({
       (l) => currentSec >= l.startSec && currentSec < l.endSec
     );
     if (activeLine) {
+      const useDepthForFrame = Boolean(
+        activeLine.depthEffect &&
+          depthSegmenter &&
+          depthSrcCanvas &&
+          depthSrcCtx &&
+          depthFgCanvas
+      );
+
+      if (useDepthForFrame && depthSrcCtx) {
+        depthSrcCtx.drawImage(canvas, 0, 0);
+      }
+
       drawCaptionLine(ctx, activeLine, currentSec, width, height, scaleFactor);
+
+      if (
+        useDepthForFrame &&
+        depthSegmenter &&
+        depthSrcCanvas &&
+        depthFgCanvas
+      ) {
+        const ok = renderForegroundCutout(
+          depthSegmenter,
+          depthSrcCanvas,
+          depthFgCanvas,
+          activeLine.depthThreshold ?? 0.45
+        );
+        if (ok) {
+          ctx.drawImage(depthFgCanvas, 0, 0, width, height);
+        }
+      }
     }
 
     const videoFrame = new VideoFrame(canvas, {

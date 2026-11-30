@@ -133,6 +133,8 @@ export function regroupCaptionLines(
         wordSpacing: firstStyle.wordSpacing,
         letterSpacing: firstStyle.letterSpacing,
         lineSpacing: firstStyle.lineSpacing,
+        depthEffect: firstStyle.depthEffect,
+        depthThreshold: firstStyle.depthThreshold,
       });
     }
   }

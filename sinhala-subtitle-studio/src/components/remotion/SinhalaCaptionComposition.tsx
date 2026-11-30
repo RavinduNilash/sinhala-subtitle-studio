@@ -16,6 +16,11 @@ import BoxPillPreset from './presets/BoxPillPreset';
 import BounceWordPreset from './presets/BounceWordPreset';
 import SlideUpPreset from './presets/SlideUpPreset';
 import WaveCaptionPreset from './presets/WaveCaptionPreset';
+import NeonSplitPreset from './presets/NeonSplitPreset';
+import HandwrittenPreset from './presets/HandwrittenPreset';
+import MonoBoxPreset from './presets/MonoBoxPreset';
+import EditorialSerifPreset from './presets/EditorialSerifPreset';
+import DepthForegroundLayer from './DepthForegroundLayer';
 
 export interface SinhalaCaptionCompositionProps {
   videoUrl: string;
@@ -56,6 +61,8 @@ const PresetRenderer: React.FC<{
     wordSpacing: line.wordSpacing ?? 0.35,
     letterSpacing: line.letterSpacing ?? 0,
     lineSpacing: line.lineSpacing ?? 1.25,
+    backgroundColor: line.backgroundColor,
+    backgroundOpacity: line.backgroundOpacity,
   };
 
   switch (line.preset) {
@@ -75,6 +82,14 @@ const PresetRenderer: React.FC<{
       return <SlideUpPreset {...presetProps} />;
     case 'wave':
       return <WaveCaptionPreset {...presetProps} />;
+    case 'neonSplit':
+      return <NeonSplitPreset {...presetProps} />;
+    case 'handwritten':
+      return <HandwrittenPreset {...presetProps} />;
+    case 'monoBox':
+      return <MonoBoxPreset {...presetProps} />;
+    case 'editorialSerif':
+      return <EditorialSerifPreset {...presetProps} />;
     default:
       return <PopWordPreset {...presetProps} />;
   }
@@ -94,8 +109,10 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
     (l) => currentSec >= l.startSec && currentSec < l.endSec
   );
 
-  const bgOpacity = activeLine?.backgroundOpacity ?? 0;
+  const bgOpacity =
+    activeLine?.preset === 'monoBox' ? 0 : (activeLine?.backgroundOpacity ?? 0);
   const bgColor = activeLine?.backgroundColor ?? '#000000';
+  const depthEnabled = Boolean(activeLine?.depthEffect && videoUrl);
   const align = activeLine?.textAlign ?? 'center';
   const justifyContent =
     align === 'left'
@@ -139,19 +156,7 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
         </AbsoluteFill>
       )}
 
-      {/* Safe zone guide */}
-      {showSafeZones && (
-        <AbsoluteFill
-          style={{
-            border: '2px dashed rgba(108, 92, 231, 0.5)',
-            margin: '5%',
-            borderRadius: 8,
-            pointerEvents: 'none',
-          }}
-        />
-      )}
-
-      {/* Active caption line */}
+      {/* Active caption line (sits between background video and AI depth foreground) */}
       {activeLine && (
         <div
           style={{
@@ -162,6 +167,7 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
             display: 'flex',
             justifyContent,
             padding: '0 6%',
+            zIndex: 10,
           }}
         >
           <div
@@ -176,6 +182,27 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
             <PresetRenderer line={activeLine} />
           </div>
         </div>
+      )}
+
+      {/* AI Depth Caption foreground subject cutout (renders person IN FRONT of text) */}
+      {depthEnabled && (
+        <DepthForegroundLayer
+          videoUrl={videoUrl}
+          threshold={activeLine?.depthThreshold ?? 0.45}
+        />
+      )}
+
+      {/* Safe zone guide */}
+      {showSafeZones && (
+        <AbsoluteFill
+          style={{
+            border: '2px dashed rgba(108, 92, 231, 0.5)',
+            margin: '5%',
+            borderRadius: 8,
+            pointerEvents: 'none',
+            zIndex: 30,
+          }}
+        />
       )}
     </AbsoluteFill>
   );
