@@ -2,17 +2,19 @@
 
 import React, { useCallback, useMemo } from 'react';
 import { Player } from '@remotion/player';
-import { Upload, Grid3X3, MonitorPlay, Loader2 } from 'lucide-react';
+import { Upload, Grid3X3, MonitorPlay, Loader2, AudioLines } from 'lucide-react';
 import type { AspectRatioMode, VideoProject } from '@/types/caption';
 import { ASPECT_DIMENSIONS } from '@/types/caption';
 import SinhalaCaptionComposition from '@/components/remotion/SinhalaCaptionComposition';
 
 interface PreviewStagePaneProps {
   project: VideoProject;
+  cleanedAudioUrl?: string;
   showSafeZones: boolean;
   isTranscribing: boolean;
   transcribeStatus: string | null;
   onToggleSafeZones: () => void;
+  onOpenNoiseReducer: () => void;
   onUploadVideo: (file: File) => void;
   onChangeAspect: (aspect: AspectRatioMode) => void;
 }
@@ -21,10 +23,12 @@ const ASPECT_OPTIONS: AspectRatioMode[] = ['9:16', '4:5', '16:9'];
 
 const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
   project,
+  cleanedAudioUrl,
   showSafeZones,
   isTranscribing,
   transcribeStatus,
   onToggleSafeZones,
+  onOpenNoiseReducer,
   onUploadVideo,
   onChangeAspect,
 }) => {
@@ -59,10 +63,11 @@ const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
   const inputProps = useMemo(
     () => ({
       videoUrl: project.videoUrl,
+      cleanedAudioUrl,
       lines: project.lines,
       showSafeZones,
     }),
-    [project.videoUrl, project.lines, showSafeZones]
+    [project.videoUrl, cleanedAudioUrl, project.lines, showSafeZones]
   );
 
   return (
@@ -110,11 +115,29 @@ const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
             <Grid3X3 size={16} />
           </button>
 
-          {/* Upload video + auto-transcribe button */}
+          {/* Advanced Voice Noise Reducer trigger */}
+          <button
+            type="button"
+            onClick={onOpenNoiseReducer}
+            title="Open Advanced Voice Noise Reducer"
+            className={`relative flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              cleanedAudioUrl
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                : 'border-[#2a2a3e] bg-[#1a1a24] text-[#c7c0ff] hover:border-[#6c5ce7] hover:bg-[#24243a] hover:text-white'
+            }`}
+          >
+            <AudioLines size={14} />
+            <span>{cleanedAudioUrl ? 'Denoised' : 'Denoise'}</span>
+            {cleanedAudioUrl && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+
+          {/* Upload video button */}
           <button
             onClick={handleFileSelect}
             disabled={isTranscribing}
-            title="Upload video & auto-generate Sinhala subtitles"
+            title="Upload video (you can choose AI Generate, SRT Upload, or JSON Upload for captions)"
             className="flex items-center gap-1.5 rounded-md bg-[#6c5ce7] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#7c6cf7] disabled:opacity-50"
           >
             <Upload size={14} />

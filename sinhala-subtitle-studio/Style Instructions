@@ -1,0 +1,1020 @@
+# Antigravity Single-File Spec: Sinhala-Safe Caption Styles & Presets (`sinhala-subtitle-studio`)
+
+Paste this single Markdown document directly into **Antigravity** (or save it as `ANTIGRAVITY_CAPTION_STYLES.md` in your `sinhala-subtitle-studio` Next.js App Router + TypeScript + Tailwind CSS + Firebase project) to implement all Capify-inspired caption styles, word/line timing, safe zones, custom saved looks, and DOM-to-Canvas export parity.
+
+---
+
+## 1. Core Goal & Architecture Rules
+- **Stack Compatibility:** Built for Next.js App Router, React, TypeScript, Tailwind CSS, and Firebase/local persistence in `sinhala-subtitle-studio`.
+- **Aspect Ratios:** Supports `9:16` (`1080×1920`), `4:5` (`1080×1350`), and `16:9` (`1920×1080`) using normalized reference coordinates (`1080×1920` base scale) scaled proportionally by `scale = canvasWidth / 1080`.
+- **DOM & Export Parity:** Both the live preview overlay and the HTML5 Canvas / export renderer must consume the exact same `CaptionStylePreset`, `CaptionLine`, and `CaptionWord` objects so what appears in preview matches exported video (`MP4`/`WebM` or frame sequence) and `SRT` workflows.
+
+---
+
+## 2. Sinhala Typography & Shaping Invariants (Mandatory)
+1. **Grapheme-Cluster Segmentation Only:** Never split Sinhala strings with `.split('')` for character or typing effects (`Hot Letter Type`, `Gradient Type Box`, cursor reveal). Always use `new Intl.Segmenter('si', { granularity: 'grapheme' })` so dependent vowel signs (`ි`, `ී`, `ු`, `ූ`, `ේ`, `ෛ`, `ෝ`, `ෞ`), `al-lakuna` (`්`), `anusvara` (`ං`), `visarga` (`ඃ`), and conjuncts (`ක්‍ෂ`, `ශ්‍රී`, `්‍ය`, `්‍ර`) stay attached to their base glyph.
+2. **Dual-Font Pairing:** Assign separate font families for Sinhala (`sinhalaFont`) and English (`englishFont`) within mixed sentences so code-switched words (`අද අපි අලුත් recipe එකක් හදමු`) render cleanly without glyph fallback jumps.
+3. **Vertical Glyph & Clipping Guard:** Enforce `lineHeight >= 1.3` and vertical padding/canvas headroom (`>= 0.25 * fontSize`) so tall Sinhala vowels/conjuncts (`ඉ`, `ඊ`, `උ`, `ඌ`, `ළු`, `්‍ර`) never clip inside pills, background boxes, or `overflow: hidden` / clip-path animations.
+
+---
+
+## 3. TypeScript Data Contracts (`src/types/captionStyles.ts`)
+
+```ts
+export type StyleFamily =
+  | 'Trending'
+  | 'Clean'
+  | 'Bold'
+  | 'Motion'
+  | 'Cinematic'
+  | 'Glow'
+  | 'Social';
+
+export type TimingMode = 'word' | 'line';
+
+export type EntryMotion =
+  | 'none'
+  | 'pop'
+  | 'rise'
+  | 'wipe'
+  | 'tilt'
+  | 'slam'
+  | 'bounce'
+  | 'blur-float'
+  | 'typewriter'
+  | 'marker-swipe'
+  | 'cursor-reveal';
+
+export type AmbientMotion =
+  | 'none'
+  | 'glow'
+  | 'breathing-glow'
+  | 'chrome-shine'
+  | 'overlay-shine'
+  | 'color-split'
+  | '3d-extrude';
+
+export interface CaptionWord {
+  id: string;
+  text: string;
+  startMs: number;
+  endMs: number;
+  isKeyWord?: boolean; // Manual star override or auto-selected key word
+  language?: 'si' | 'en' | 'mixed';
+}
+
+export interface CaptionLine {
+  id: string;
+  layerIndex?: number; // Supports stacked layers (1..5, e.g., main + translation)
+  startMs: number;
+  endMs: number;
+  words: CaptionWord[];
+  customStyleOverride?: Partial<CaptionStylePreset>;
+  behindPerson?: boolean; // Toggle for text-behind-person layer effect
+}
+
+export interface CaptionStylePreset {
+  id: string;
+  name: string;
+  family: StyleFamily;
+  timingMode: TimingMode;
+  maxWordsPerLine: number; // Recommended default: 2 to 5 words
+  typography: {
+    sinhalaFont: string;
+    englishFont: string;
+    baseFontSizePx: number; // At 1080px width reference
+    keyWordScale: number;   // e.g. 1.0 to 1.4
+    fontWeight: number;
+    lineHeight: number;
+    letterSpacingPx?: number;
+    italic?: boolean;
+    uppercaseEnglish?: boolean;
+  };
+  palette: {
+    textColor: string;
+    textGradient?: [string, string] | [string, string, string];
+    spokenWordColor?: string;
+    keyWordColor?: string;
+    keyWordGradient?: [string, string] | [string, string, string, string];
+    strokeColor?: string;
+    strokeWidthPx?: number;
+    shadowColor?: string;
+    shadowBlurPx?: number;
+    shadowOffsetXPx?: number;
+    shadowOffsetYPx?: number;
+    boxColor?: string;
+    boxGradient?: [string, string];
+    boxBorderColor?: string;
+    boxBorderWidthPx?: number;
+    boxRadiusPx?: number;
+    boxPaddingXPx?: number;
+    boxPaddingYPx?: number;
+    boxTiltDeg?: number;
+    accentLineColor?: string;
+    underlineColor?: string;
+    underlineHeightPx?: number;
+  };
+  motion: {
+    entry: EntryMotion;
+    durationMs: number;
+    easing: string;
+    ambient: AmbientMotion;
+    slidingBox?: boolean;
+  };
+  safeArea: {
+    xPercent: number;        // Default 50
+    yPercent: number;        // Default 72
+    maxWidthPercent: number; // Default 78
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import { CaptionStylePreset } from '../types/captionStyles';
+
+export const CAPTION_PRESETS: CaptionStylePreset[] = [
+  // ================= TRENDING (9) =================
+  {
+    id: 'premium-glow',
+    name: 'Premium Glow',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 54,
+      keyWordScale: 1.32,
+      fontWeight: 700,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#F3E8FF',
+      keyWordColor: '#A855F7',
+      strokeColor: '#090D16',
+      strokeWidthPx: 4,
+      shadowColor: '#A855F7',
+      shadowBlurPx: 24,
+      shadowOffsetYPx: 0,
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'pop', durationMs: 180, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'cyan-rise',
+    name: 'Cyan Rise',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 54,
+      keyWordScale: 1.3,
+      fontWeight: 700,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#F8FAFC',
+      spokenWordColor: '#CFFAFE',
+      keyWordColor: '#06B6D4',
+      strokeColor: '#082F49',
+      strokeWidthPx: 4,
+      shadowColor: '#22D3EE',
+      shadowBlurPx: 22,
+      shadowOffsetYPx: 0,
+      accentLineColor: '#CBD5E1',
+    },
+    motion: { entry: 'rise', durationMs: 170, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'ember-wipe',
+    name: 'Ember Wipe',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Plus Jakarta Sans',
+      baseFontSizePx: 54,
+      keyWordScale: 1.32,
+      fontWeight: 800,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FFEDD5',
+      keyWordColor: '#F97316',
+      keyWordGradient: ['#F97316', '#EF4444'],
+      strokeColor: '#1C1917',
+      strokeWidthPx: 4,
+      shadowColor: '#F97316',
+      shadowBlurPx: 22,
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'wipe', durationMs: 190, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'glow-stack',
+    name: 'Glow Stack',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 3,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 52,
+      keyWordScale: 1.22,
+      fontWeight: 700,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#E2E8F0',
+      spokenWordColor: '#FACC15',
+      keyWordColor: '#FDE047',
+      strokeColor: '#090D16',
+      strokeWidthPx: 4,
+      shadowColor: '#EAB308',
+      shadowBlurPx: 20,
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'rise', durationMs: 160, easing: 'ease-out', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 70, maxWidthPercent: 78 },
+  },
+  {
+    id: 'lime-burst',
+    name: 'Lime Burst',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Montserrat',
+      baseFontSizePx: 54,
+      keyWordScale: 1.35,
+      fontWeight: 800,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#ECFCCB',
+      keyWordColor: '#84CC16',
+      strokeColor: '#0A0F0D',
+      strokeWidthPx: 4,
+      shadowColor: '#A3E635',
+      shadowBlurPx: 26,
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'pop', durationMs: 180, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'lime-star-pop',
+    name: 'Lime Star Pop',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 52,
+      keyWordScale: 1.35,
+      fontWeight: 700,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#D9F99D',
+      keyWordColor: '#BEF264',
+      strokeColor: '#1A2E05',
+      strokeWidthPx: 4,
+      shadowColor: '#65A30D',
+      shadowBlurPx: 22,
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'pop', durationMs: 180, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'ruby-tilt',
+    name: 'Ruby Tilt',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 54,
+      keyWordScale: 1.32,
+      fontWeight: 700,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FFE4E6',
+      keyWordColor: '#EF4444',
+      strokeColor: '#1F090D',
+      strokeWidthPx: 4,
+      shadowColor: '#F43F5E',
+      shadowBlurPx: 24,
+      boxTiltDeg: -4,
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'tilt', durationMs: 180, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'ocean-lift',
+    name: 'Ocean Lift',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 54,
+      keyWordScale: 1.3,
+      fontWeight: 700,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#F8FAFC',
+      spokenWordColor: '#DBEAFE',
+      keyWordColor: '#3B82F6',
+      strokeColor: '#0F172A',
+      strokeWidthPx: 4,
+      shadowColor: '#60A5FA',
+      shadowBlurPx: 24,
+      accentLineColor: '#CBD5E1',
+    },
+    motion: { entry: 'rise', durationMs: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'gold-glow',
+    name: 'Gold Glow',
+    family: 'Trending',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 54,
+      keyWordScale: 1.34,
+      fontWeight: 700,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#FFFBEB',
+      spokenWordColor: '#FEF08A',
+      keyWordColor: '#FACC15',
+      keyWordGradient: ['#FDE047', '#F59E0B'],
+      strokeColor: '#1C1917',
+      strokeWidthPx: 4,
+      shadowColor: '#FBBF24',
+      shadowBlurPx: 26,
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'pop', durationMs: 180, easing: 'ease-out', ambient: 'breathing-glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+
+  // ================= CLEAN (5) =================
+  {
+    id: 'peach-word-pill',
+    name: 'Peach Word Pill',
+    family: 'Clean',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 48,
+      keyWordScale: 1.05,
+      fontWeight: 600,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#1E293B',
+      keyWordColor: '#1E293B',
+      boxColor: '#FED7AA',
+      boxRadiusPx: 999,
+      boxPaddingXPx: 16,
+      boxPaddingYPx: 8,
+      shadowColor: 'rgba(0,0,0,0.65)',
+      shadowBlurPx: 10,
+      shadowOffsetYPx: 3,
+    },
+    motion: { entry: 'none', durationMs: 140, easing: 'ease-out', ambient: 'none', slidingBox: true },
+    safeArea: { xPercent: 50, yPercent: 73, maxWidthPercent: 80 },
+  },
+  {
+    id: 'yellow-highlighter',
+    name: 'Yellow Highlighter',
+    family: 'Clean',
+    timingMode: 'word',
+    maxWordsPerLine: 5,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 48,
+      keyWordScale: 1.04,
+      fontWeight: 600,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#0F172A',
+      keyWordColor: '#0F172A',
+      boxColor: '#FEF08A',
+      boxRadiusPx: 6,
+      boxPaddingXPx: 12,
+      boxPaddingYPx: 6,
+      strokeColor: '#0F172A',
+      strokeWidthPx: 2,
+    },
+    motion: { entry: 'none', durationMs: 120, easing: 'ease-out', ambient: 'none', slidingBox: true },
+    safeArea: { xPercent: 50, yPercent: 73, maxWidthPercent: 80 },
+  },
+  {
+    id: 'mint-underline',
+    name: 'Mint Underline',
+    family: 'Clean',
+    timingMode: 'word',
+    maxWordsPerLine: 5,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 50,
+      keyWordScale: 1.05,
+      fontWeight: 600,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FFFFFF',
+      keyWordColor: '#A7F3D0',
+      underlineColor: '#34D399',
+      underlineHeightPx: 6,
+      shadowColor: 'rgba(0,0,0,0.75)',
+      shadowBlurPx: 12,
+      shadowOffsetYPx: 3,
+    },
+    motion: { entry: 'none', durationMs: 140, easing: 'ease-out', ambient: 'none', slidingBox: true },
+    safeArea: { xPercent: 50, yPercent: 73, maxWidthPercent: 80 },
+  },
+  {
+    id: 'breaking-news-bar',
+    name: 'Breaking News Bar',
+    family: 'Clean',
+    timingMode: 'line',
+    maxWordsPerLine: 5,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 46,
+      keyWordScale: 1.0,
+      fontWeight: 700,
+      lineHeight: 1.3,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      boxColor: '#DC2626',
+      boxRadiusPx: 8,
+      boxPaddingXPx: 24,
+      boxPaddingYPx: 12,
+      shadowColor: 'rgba(0,0,0,0.5)',
+      shadowBlurPx: 14,
+      shadowOffsetYPx: 4,
+    },
+    motion: { entry: 'rise', durationMs: 160, easing: 'ease-out', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 74, maxWidthPercent: 82 },
+  },
+  {
+    id: 'calm-serif',
+    name: 'Calm Serif',
+    family: 'Clean',
+    timingMode: 'line',
+    maxWordsPerLine: 5,
+    typography: {
+      sinhalaFont: 'Abhaya Libre',
+      englishFont: 'Georgia',
+      baseFontSizePx: 50,
+      keyWordScale: 1.05,
+      fontWeight: 600,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FEF3C7',
+      keyWordColor: '#FDE68A',
+      shadowColor: 'rgba(0,0,0,0.7)',
+      shadowBlurPx: 16,
+      shadowOffsetYPx: 3,
+    },
+    motion: { entry: 'blur-float', durationMs: 220, easing: 'ease-out', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 73, maxWidthPercent: 78 },
+  },
+
+  // ================= BOLD (5) =================
+  {
+    id: 'sliding-violet-box',
+    name: 'Sliding Violet Box',
+    family: 'Bold',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Montserrat',
+      baseFontSizePx: 52,
+      keyWordScale: 1.12,
+      fontWeight: 800,
+      lineHeight: 1.34,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FFFFFF',
+      keyWordColor: '#FDE047',
+      boxColor: '#7C3AED',
+      boxRadiusPx: 12,
+      boxPaddingXPx: 16,
+      boxPaddingYPx: 8,
+      strokeColor: '#090D16',
+      strokeWidthPx: 3,
+    },
+    motion: { entry: 'pop', durationMs: 130, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'none', slidingBox: true },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'impact-slam',
+    name: 'Impact Slam',
+    family: 'Bold',
+    timingMode: 'word',
+    maxWordsPerLine: 3,
+    typography: {
+      sinhalaFont: 'Gemunu Libre',
+      englishFont: 'Bebas Neue',
+      baseFontSizePx: 62,
+      keyWordScale: 1.2,
+      fontWeight: 800,
+      lineHeight: 1.3,
+      uppercaseEnglish: true,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FACC15',
+      keyWordColor: '#FACC15',
+      strokeColor: '#000000',
+      strokeWidthPx: 6,
+      shadowColor: '#000000',
+      shadowBlurPx: 0,
+      shadowOffsetXPx: 0,
+      shadowOffsetYPx: 8,
+    },
+    motion: { entry: 'slam', durationMs: 120, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 71, maxWidthPercent: 78 },
+  },
+  {
+    id: 'tilted-sticker',
+    name: 'Tilted Sticker',
+    family: 'Bold',
+    timingMode: 'line',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Plus Jakarta Sans',
+      baseFontSizePx: 48,
+      keyWordScale: 1.1,
+      fontWeight: 800,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#0F172A',
+      keyWordColor: '#7C3AED',
+      boxColor: '#FFFFFF',
+      boxBorderColor: '#0F172A',
+      boxBorderWidthPx: 3,
+      boxRadiusPx: 14,
+      boxPaddingXPx: 20,
+      boxPaddingYPx: 10,
+      boxTiltDeg: -3,
+      shadowColor: 'rgba(15,23,42,0.45)',
+      shadowBlurPx: 12,
+      shadowOffsetYPx: 6,
+    },
+    motion: { entry: 'tilt', durationMs: 160, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'lime-blue-box',
+    name: 'Lime Blue Box',
+    family: 'Bold',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 50,
+      keyWordScale: 1.12,
+      fontWeight: 800,
+      lineHeight: 1.34,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#0F172A',
+      keyWordColor: '#0F172A',
+      boxColor: '#A3E635',
+      boxRadiusPx: 12,
+      boxPaddingXPx: 16,
+      boxPaddingYPx: 8,
+      strokeColor: '#2563EB',
+      strokeWidthPx: 2,
+    },
+    motion: { entry: 'bounce', durationMs: 150, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'none', slidingBox: true },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'one-word-zoom',
+    name: 'One Word Zoom',
+    family: 'Bold',
+    timingMode: 'word',
+    maxWordsPerLine: 1,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Montserrat',
+      baseFontSizePx: 78,
+      keyWordScale: 1.18,
+      fontWeight: 900,
+      lineHeight: 1.3,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FACC15',
+      keyWordColor: '#A3E635',
+      strokeColor: '#090D16',
+      strokeWidthPx: 6,
+      shadowColor: 'rgba(0,0,0,0.75)',
+      shadowBlurPx: 18,
+      shadowOffsetYPx: 6,
+    },
+    motion: { entry: 'pop', durationMs: 140, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 70, maxWidthPercent: 80 },
+  },
+
+  // ================= MOTION (3) =================
+  {
+    id: 'gradient-type-box',
+    name: 'Gradient Type Box',
+    family: 'Motion',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 48,
+      keyWordScale: 1.1,
+      fontWeight: 700,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FEF08A',
+      keyWordColor: '#FFFFFF',
+      boxGradient: ['#4F46E5', '#EC4899'],
+      boxRadiusPx: 14,
+      boxPaddingXPx: 22,
+      boxPaddingYPx: 12,
+    },
+    motion: { entry: 'typewriter', durationMs: 240, easing: 'linear', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'hot-letter-type',
+    name: 'Hot Letter Type',
+    family: 'Motion',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 52,
+      keyWordScale: 1.2,
+      fontWeight: 800,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FACC15',
+      keyWordColor: '#F97316',
+      keyWordGradient: ['#F97316', '#FACC15'],
+      strokeColor: '#090D16',
+      strokeWidthPx: 4,
+    },
+    motion: { entry: 'cursor-reveal', durationMs: 180, easing: 'ease-out', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'blur-float',
+    name: 'Blur Float',
+    family: 'Motion',
+    timingMode: 'word',
+    maxWordsPerLine: 5,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 50,
+      keyWordScale: 1.12,
+      fontWeight: 600,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#E0F2FE',
+      keyWordColor: '#38BDF8',
+      shadowColor: 'rgba(255,255,255,0.35)',
+      shadowBlurPx: 12,
+    },
+    motion: { entry: 'blur-float', durationMs: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+
+  // ================= CINEMATIC (4) =================
+  {
+    id: 'overlay-shine',
+    name: 'Overlay Shine',
+    family: 'Cinematic',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 54,
+      keyWordScale: 1.35,
+      fontWeight: 700,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#F8FAFC',
+      spokenWordColor: '#FEF3C7',
+      keyWordColor: '#FDE68A',
+      keyWordGradient: ['#FDE68A', '#D97706'],
+      accentLineColor: '#E2E8F0',
+    },
+    motion: { entry: 'rise', durationMs: 200, easing: 'ease-out', ambient: 'overlay-shine' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'chrome-shine',
+    name: 'Chrome Shine',
+    family: 'Cinematic',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Montserrat',
+      baseFontSizePx: 54,
+      keyWordScale: 1.36,
+      fontWeight: 800,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#F1F5F9',
+      spokenWordColor: '#E2E8F0',
+      keyWordColor: '#F8FAFC',
+      keyWordGradient: ['#FFFFFF', '#94A3B8', '#F8FAFC', '#475569'],
+      strokeColor: '#0F172A',
+      strokeWidthPx: 3,
+      boxTiltDeg: -3,
+      accentLineColor: '#CBD5E1',
+    },
+    motion: { entry: 'tilt', durationMs: 200, easing: 'ease-out', ambient: 'chrome-shine' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'red-marker-swipe',
+    name: 'Red Marker Swipe',
+    family: 'Cinematic',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 52,
+      keyWordScale: 1.25,
+      fontWeight: 700,
+      lineHeight: 1.34,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FFFFFF',
+      keyWordColor: '#FFFFFF',
+      boxColor: '#DC2626',
+      boxRadiusPx: 6,
+      boxPaddingXPx: 14,
+      boxPaddingYPx: 6,
+      boxTiltDeg: -4,
+    },
+    motion: { entry: 'marker-swipe', durationMs: 170, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'gold-3d-extrude',
+    name: '3D Gold Extrude',
+    family: 'Cinematic',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Gemunu Libre',
+      englishFont: 'Montserrat',
+      baseFontSizePx: 56,
+      keyWordScale: 1.38,
+      fontWeight: 800,
+      lineHeight: 1.32,
+    },
+    palette: {
+      textColor: '#FEF9C3',
+      spokenWordColor: '#FDE047',
+      keyWordColor: '#FACC15',
+      keyWordGradient: ['#FEF08A', '#EAB308', '#A16207'],
+      strokeColor: '#451A03',
+      strokeWidthPx: 3,
+      accentLineColor: '#FDE68A',
+    },
+    motion: { entry: 'rise', durationMs: 200, easing: 'ease-out', ambient: '3d-extrude' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+
+  // ================= GLOW (3) =================
+  {
+    id: 'electric-blue-zoom',
+    name: 'Electric Blue Zoom',
+    family: 'Glow',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 56,
+      keyWordScale: 1.24,
+      fontWeight: 700,
+      lineHeight: 1.34,
+    },
+    palette: {
+      textColor: '#E0F2FE',
+      spokenWordColor: '#38BDF8',
+      keyWordColor: '#7DD3FC',
+      shadowColor: '#0284C7',
+      shadowBlurPx: 28,
+    },
+    motion: { entry: 'pop', durationMs: 160, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', ambient: 'glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'neon-orange-breathe',
+    name: 'Neon Orange Breathe',
+    family: 'Glow',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 52,
+      keyWordScale: 1.2,
+      fontWeight: 700,
+      lineHeight: 1.34,
+    },
+    palette: {
+      textColor: '#FFEDD5',
+      spokenWordColor: '#FB923C',
+      keyWordColor: '#FDBA74',
+      shadowColor: '#EA580C',
+      shadowBlurPx: 30,
+    },
+    motion: { entry: 'rise', durationMs: 180, easing: 'ease-out', ambient: 'breathing-glow' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+  {
+    id: 'color-split-crackle',
+    name: 'Color-Split Crackle',
+    family: 'Glow',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 54,
+      keyWordScale: 1.22,
+      fontWeight: 800,
+      lineHeight: 1.34,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FFFFFF',
+      keyWordColor: '#FDE047',
+      strokeColor: '#090D16',
+      strokeWidthPx: 3,
+    },
+    motion: { entry: 'pop', durationMs: 140, easing: 'ease-out', ambient: 'color-split' },
+    safeArea: { xPercent: 50, yPercent: 72, maxWidthPercent: 78 },
+  },
+
+  // ================= SOCIAL (3) =================
+  {
+    id: 'frosted-glass-line',
+    name: 'Frosted Glass Line',
+    family: 'Social',
+    timingMode: 'line',
+    maxWordsPerLine: 5,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 46,
+      keyWordScale: 1.08,
+      fontWeight: 600,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#BAE6FD',
+      keyWordColor: '#7DD3FC',
+      boxColor: 'rgba(15, 23, 42, 0.55)',
+      boxBorderColor: 'rgba(255, 255, 255, 0.22)',
+      boxBorderWidthPx: 1,
+      boxRadiusPx: 14,
+      boxPaddingXPx: 20,
+      boxPaddingYPx: 10,
+    },
+    motion: { entry: 'rise', durationMs: 150, easing: 'ease-out', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 73, maxWidthPercent: 78 },
+  },
+  {
+    id: 'blue-glass-pill',
+    name: 'Blue Glass Pill',
+    family: 'Social',
+    timingMode: 'word',
+    maxWordsPerLine: 4,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 48,
+      keyWordScale: 1.08,
+      fontWeight: 700,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      spokenWordColor: '#FFFFFF',
+      keyWordColor: '#FEF08A',
+      boxColor: 'rgba(37, 99, 235, 0.85)',
+      boxBorderColor: '#93C5FD',
+      boxBorderWidthPx: 1,
+      boxRadiusPx: 999,
+      boxPaddingXPx: 16,
+      boxPaddingYPx: 8,
+    },
+    motion: { entry: 'pop', durationMs: 140, easing: 'ease-out', ambient: 'none', slidingBox: true },
+    safeArea: { xPercent: 50, yPercent: 73, maxWidthPercent: 78 },
+  },
+  {
+    id: 'classic-subtitle-strip',
+    name: 'Classic Subtitle Strip',
+    family: 'Social',
+    timingMode: 'line',
+    maxWordsPerLine: 5,
+    typography: {
+      sinhalaFont: 'Noto Sans Sinhala',
+      englishFont: 'Inter',
+      baseFontSizePx: 46,
+      keyWordScale: 1.0,
+      fontWeight: 600,
+      lineHeight: 1.35,
+    },
+    palette: {
+      textColor: '#FFFFFF',
+      keyWordColor: '#FFFFFF',
+      boxColor: 'rgba(0, 0, 0, 0.72)',
+      boxRadiusPx: 6,
+      boxPaddingXPx: 16,
+      boxPaddingYPx: 8,
+    },
+    motion: { entry: 'none', durationMs: 100, easing: 'linear', ambient: 'none' },
+    safeArea: { xPercent: 50, yPercent: 74, maxWidthPercent: 80 },
+  },
+];

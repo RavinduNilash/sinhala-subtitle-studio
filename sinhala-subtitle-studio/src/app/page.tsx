@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { AudioLines } from 'lucide-react';
 import type {
   AspectRatioMode,
   CaptionLine,
@@ -12,10 +13,13 @@ import {
   regroupCaptionLines,
   type CaptionSplitLevel,
 } from '@/lib/captionChunker';
+import { parseSrtToLines } from '@/lib/srtUtils';
+import { parseJsonToCaptionLines } from '@/lib/captionJsonImport';
 import SubtitleEditorPane from '@/components/editor/SubtitleEditorPane';
 import PreviewStagePane from '@/components/editor/PreviewStagePane';
 import StyleInspectorPane from '@/components/editor/StyleInspectorPane';
 import ExportModal from '@/components/editor/ExportModal';
+import NoiseReducerModal from '@/components/editor/NoiseReducerModal';
 
 interface TranscribeApiResponse {
   lines?: CaptionLine[];
@@ -34,13 +38,18 @@ export default function HomePage() {
   const [singlishEnabled, setSinglishEnabled] = useState(false);
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isNoiseReducerOpen, setIsNoiseReducerOpen] = useState(false);
+  const [cleanedAudioUrl, setCleanedAudioUrl] = useState<string>('');
+  const [cleanedAudioBuffer, setCleanedAudioBuffer] =
+    useState<AudioBuffer | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcribeStatus, setTranscribeStatus] = useState<string | null>(null);
   const [transcribeError, setTranscribeError] = useState<string | null>(null);
   const [splitLevel, setSplitLevel] = useState<CaptionSplitLevel>(3);
 
-  // Keep a ref for the active object URL to revoke on new upload or unmount
+  // Keep refs for active object URLs to revoke cleanly on replace or unmount
   const videoUrlRef = useRef<string>('');
+  const cleanedAudioUrlRef = useRef<string>('');
   const activeTranscribeIdRef = useRef<number>(0);
   const splitLevelRef = useRef<CaptionSplitLevel>(splitLevel);
   splitLevelRef.current = splitLevel;
@@ -50,7 +59,32 @@ export default function HomePage() {
       if (videoUrlRef.current) {
         URL.revokeObjectURL(videoUrlRef.current);
       }
+      if (cleanedAudioUrlRef.current) {
+        URL.revokeObjectURL(cleanedAudioUrlRef.current);
+      }
     };
+  }, []);
+
+  const handleApplyCleanedAudioToProject = useCallback(
+    ({ buffer, wavBlob }: { buffer: AudioBuffer; wavBlob: Blob }) => {
+      if (cleanedAudioUrlRef.current) {
+        URL.revokeObjectURL(cleanedAudioUrlRef.current);
+      }
+      const nextUrl = URL.createObjectURL(wavBlob);
+      cleanedAudioUrlRef.current = nextUrl;
+      setCleanedAudioUrl(nextUrl);
+      setCleanedAudioBuffer(buffer);
+    },
+    []
+  );
+
+  const handleClearProjectCleanedAudio = useCallback(() => {
+    if (cleanedAudioUrlRef.current) {
+      URL.revokeObjectURL(cleanedAudioUrlRef.current);
+      cleanedAudioUrlRef.current = '';
+    }
+    setCleanedAudioUrl('');
+    setCleanedAudioBuffer(null);
   }, []);
 
   const handleUpdateProject = useCallback(
@@ -173,10 +207,16 @@ export default function HomePage() {
 
   const handleUploadVideo = useCallback(
     (file: File) => {
-      // Revoke previous blob URL before creating a new one
+      // Cancel any in-flight AI transcription from a previous file
+      activeTranscribeIdRef.current += 1;
+      setIsTranscribing(false);
+      setTranscribeError(null);
+
+      // Revoke previous blob URLs before loading a new video
       if (videoUrlRef.current) {
         URL.revokeObjectURL(videoUrlRef.current);
       }
+      handleClearProjectCleanedAudio();
 
       const url = URL.createObjectURL(file);
       videoUrlRef.current = url;
@@ -184,36 +224,124 @@ export default function HomePage() {
 
       const cleanTitle = file.name.replace(/\.[^.]+$/, '') || 'Untitled Reel';
 
-      // Immediately update videoUrl so Player loads right away
-      setProject((prev) => ({
-        ...prev,
-        title: cleanTitle,
-        videoUrl: url,
-      }));
+      // Load the video cleanly WITHOUT auto-generating captions; clear sample placeholder lines
+      setProject((prev) => {
+        const isSample = prev.id === 'sample-promo-reel';
+        return {
+          ...prev,
+          id: isSample ? `project-${Date.now()}` : prev.id,
+          title: cleanTitle,
+          videoUrl: url,
+          lines: isSample ? [] : prev.lines,
+        };
+      });
+      setSelectedLineIds((curr) =>
+        project.id === 'sample-promo-reel' ? [] : curr
+      );
+      setTranscribeStatus(
+        'Video loaded — choose AI Generate, Upload SRT, or Upload JSON to add captions.'
+      );
 
-      // Detect video duration via hidden <video> element, then auto-transcribe in Sinhala
+      // Detect video duration via hidden <video> element (no auto-transcription)
       const video = document.createElement('video');
       video.preload = 'metadata';
       video.onloadedmetadata = () => {
         const duration = video.duration;
-        const validDuration =
-          Number.isFinite(duration) && duration > 0 ? duration : undefined;
-        if (validDuration) {
+        if (Number.isFinite(duration) && duration > 0) {
           setProject((prev) => ({
             ...prev,
-            durationSec: validDuration,
+            durationSec: duration,
           }));
         }
-        void transcribeMediaFile(file, validDuration, true);
-      };
-      video.onerror = () => {
-        // Still auto-transcribe even if metadata failed
-        void transcribeMediaFile(file, undefined, true);
       };
       video.src = url;
     },
-    [transcribeMediaFile]
+    [handleClearProjectCleanedAudio, project.id]
   );
+
+  const handleImportSrtFile = useCallback((file: File) => {
+    setTranscribeError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const content = String(reader.result ?? '');
+        const lines = parseSrtToLines(content, {
+          preset: 'karaoke',
+          fontFamily: 'Noto Sans Sinhala',
+          fontSize: 60,
+          yOffsetPercent: 18,
+          textColor: '#FFFFFF',
+          highlightColor: '#FFD93D',
+          strokeColor: '#000000',
+        });
+        if (lines.length === 0) {
+          setTranscribeError('No valid subtitle entries found in this SRT file.');
+          setTranscribeStatus(null);
+          return;
+        }
+        setProject((prev) => ({
+          ...prev,
+          id: prev.id === 'sample-promo-reel' ? `project-${Date.now()}` : prev.id,
+          lines,
+        }));
+        setSelectedLineIds(lines.map((l) => l.id));
+        setTranscribeStatus(
+          `Loaded ${lines.length} subtitle lines from ${file.name}`
+        );
+      } catch (err) {
+        setTranscribeError(
+          err instanceof Error ? err.message : 'Failed to parse SRT file.'
+        );
+        setTranscribeStatus(null);
+      }
+    };
+    reader.onerror = () => {
+      setTranscribeError('Failed to read SRT file.');
+      setTranscribeStatus(null);
+    };
+    reader.readAsText(file);
+  }, []);
+
+  const handleImportJsonFile = useCallback((file: File) => {
+    setTranscribeError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const content = String(reader.result ?? '');
+        const imported = parseJsonToCaptionLines(content);
+        setProject((prev) => ({
+          ...prev,
+          id: prev.id === 'sample-promo-reel' ? `project-${Date.now()}` : prev.id,
+          title: prev.videoUrl ? prev.title : (imported.title ?? prev.title),
+          aspectRatio: imported.aspectRatio ?? prev.aspectRatio,
+          fps: imported.fps ?? prev.fps,
+          durationSec:
+            prev.videoUrl
+              ? prev.durationSec
+              : (imported.durationSec ??
+                Math.max(
+                  prev.durationSec,
+                  imported.lines[imported.lines.length - 1]?.endSec ?? prev.durationSec
+                )),
+          lines: imported.lines,
+        }));
+        setSelectedLineIds(imported.lines.map((l) => l.id));
+        setTranscribeStatus(
+          `Loaded ${imported.lines.length} caption lines from ${file.name}`
+        );
+      } catch (err) {
+        setTranscribeError(
+          err instanceof Error ? err.message : 'Failed to parse JSON caption file.'
+        );
+        setTranscribeStatus(null);
+      }
+    };
+    reader.onerror = () => {
+      setTranscribeError('Failed to read JSON file.');
+      setTranscribeStatus(null);
+    };
+    reader.readAsText(file);
+  }, []);
 
   const handleChangeAspect = useCallback((aspect: AspectRatioMode) => {
     setProject((prev) => ({ ...prev, aspectRatio: aspect }));
@@ -237,6 +365,18 @@ export default function HomePage() {
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs text-[#4a4a6a]">
+          <button
+            type="button"
+            onClick={() => setIsNoiseReducerOpen(true)}
+            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+              cleanedAudioUrl
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                : 'border-[#6c5ce7]/40 bg-[#6c5ce7]/15 text-[#d6d1ff] hover:bg-[#6c5ce7] hover:text-white'
+            }`}
+          >
+            <AudioLines size={13} />
+            <span>Voice Noise Reducer</span>
+          </button>
           <span className="rounded bg-[#24243a] px-2 py-0.5 text-[#a0a0b8]">
             {project.aspectRatio}
           </span>
@@ -267,6 +407,8 @@ export default function HomePage() {
             onTranscribeFile={(file) =>
               void transcribeMediaFile(file, project.durationSec, true)
             }
+            onImportSrtFile={handleImportSrtFile}
+            onImportJsonFile={handleImportJsonFile}
           />
         </div>
 
@@ -274,23 +416,27 @@ export default function HomePage() {
         <div className="flex-1">
           <PreviewStagePane
             project={project}
+            cleanedAudioUrl={cleanedAudioUrl || undefined}
             showSafeZones={showSafeZones}
             isTranscribing={isTranscribing}
             transcribeStatus={transcribeStatus}
             onToggleSafeZones={() => setShowSafeZones((p) => !p)}
+            onOpenNoiseReducer={() => setIsNoiseReducerOpen(true)}
             onUploadVideo={handleUploadVideo}
             onChangeAspect={handleChangeAspect}
           />
         </div>
 
         {/* Right — Style Inspector */}
-        <div className="w-72 flex-shrink-0">
+        <div className="w-80 flex-shrink-0">
           <StyleInspectorPane
             project={project}
             selectedLineIds={selectedLineIds}
             onSelectAllLines={handleSelectAllLines}
             onSelectSingleLine={handleSelectSingleLine}
             onUpdateProject={handleUpdateProject}
+            onImportSrtFile={handleImportSrtFile}
+            onImportJsonFile={handleImportJsonFile}
             onOpenExportModal={() => setIsExportModalOpen(true)}
           />
         </div>
@@ -300,8 +446,20 @@ export default function HomePage() {
       <ExportModal
         project={project}
         uploadedFile={uploadedFile}
+        cleanedAudioBuffer={cleanedAudioBuffer}
         isOpen={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}
+      />
+
+      {/* Advanced Voice Noise Reducer Studio */}
+      <NoiseReducerModal
+        isOpen={isNoiseReducerOpen}
+        projectVideoFile={uploadedFile}
+        projectTitle={project.title}
+        hasAppliedCleanVideoAudio={Boolean(cleanedAudioUrl)}
+        onClose={() => setIsNoiseReducerOpen(false)}
+        onApplyCleanedAudioToProject={handleApplyCleanedAudioToProject}
+        onClearProjectCleanedAudio={handleClearProjectCleanedAudio}
       />
     </main>
   );

@@ -10,8 +10,19 @@ import {
   getDepthSegmenter,
   renderForegroundCutout,
 } from '@/lib/depthSegmentation';
+import { resolveEffectivePreset } from '@/lib/captionStyleEngine';
+import { drawStyledCaptionLine } from '@/lib/styledCanvasRenderer';
+import {
+  demuxMp4VideoTrack,
+  StreamingSampleReader,
+  type DemuxedVideoTrack,
+} from '@/lib/mp4Demuxer';
 
-export type ExportQuality = '1080p' | '720p';
+export type ExportQuality = '2160p' | '1080p' | '720p';
+
+export type ExportFps = 24 | 25 | 30 | 50 | 60;
+
+export type ExportBitratePreset = 'balanced' | 'high' | 'ultra';
 
 export interface Mp4ExportProgress {
   percent: number;
@@ -21,9 +32,34 @@ export interface Mp4ExportProgress {
 export interface ExportMp4Options {
   project: VideoProject;
   uploadedFile: File | null;
+  overrideAudioBuffer?: AudioBuffer | null;
   quality?: ExportQuality;
+  fps?: ExportFps;
+  bitratePreset?: ExportBitratePreset;
   signal?: AbortSignal;
   onProgress?: (progress: Mp4ExportProgress) => void;
+}
+
+export function getExportResolutionScale(quality: ExportQuality): number {
+  if (quality === '2160p') return 2;
+  if (quality === '720p') return 2 / 3;
+  return 1;
+}
+
+export function computeExportBitrate(
+  width: number,
+  height: number,
+  fps: number,
+  bitratePreset: ExportBitratePreset = 'high'
+): number {
+  // Base bits-per-pixel-per-frame tuned for crisp H.264 WebCodecs output with burned-in text
+  const presetMultiplier =
+    bitratePreset === 'ultra' ? 1.45 : bitratePreset === 'balanced' ? 0.72 : 1.0;
+  // ~16 Mbps at 1080x1920@30fps (High), ~26 Mbps at 1080p@60fps, ~42 Mbps at 4K@30fps
+  const pixelsPerSec = width * height * fps;
+  const referencePps = 1920 * 1080 * 30;
+  const scaled = 16_000_000 * Math.pow(pixelsPerSec / referencePps, 0.78) * presetMultiplier;
+  return Math.round(clamp(scaled, 4_000_000, 65_000_000));
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -473,6 +509,19 @@ function drawCaptionLine(
 ): void {
   if (line.words.length === 0) return;
 
+  const styledPreset = resolveEffectivePreset(line);
+  if (styledPreset) {
+    drawStyledCaptionLine(
+      ctx,
+      line,
+      styledPreset,
+      currentSec,
+      canvasWidth,
+      canvasHeight
+    );
+    return;
+  }
+
   if (line.preset === 'neonSplit' || line.preset === 'editorialSerif') {
     drawTieredCaptionLine(
       ctx,
@@ -874,6 +923,331 @@ function drawCaptionLine(
   ctx.restore();
 }
 
+/** Draw a decoded WebCodecs VideoFrame with tkhd rotation & object-fit: cover */
+function drawDecodedVideoFrame(
+  ctx: CanvasRenderingContext2D,
+  frame: VideoFrame,
+  rotationDeg: 0 | 90 | 180 | 270,
+  width: number,
+  height: number
+): void {
+  const codedW = frame.displayWidth || frame.codedWidth;
+  const codedH = frame.displayHeight || frame.codedHeight;
+  if (codedW <= 0 || codedH <= 0) return;
+
+  const isRotated90 = rotationDeg === 90 || rotationDeg === 270;
+  const displayW = isRotated90 ? codedH : codedW;
+  const displayH = isRotated90 ? codedW : codedH;
+  const coverScale = Math.max(width / displayW, height / displayH);
+  const drawW = codedW * coverScale;
+  const drawH = codedH * coverScale;
+
+  ctx.save();
+  ctx.translate(width / 2, height / 2);
+  if (rotationDeg !== 0) {
+    ctx.rotate((rotationDeg * Math.PI) / 180);
+  }
+  ctx.drawImage(frame, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+}
+
+/**
+ * Sequential hardware-accelerated frame source powered by WebCodecs `VideoDecoder`
+ * + streaming ISO-BMFF demuxer. Decodes each source frame ONCE in linear order with
+ * bounded GPU memory (~6 frames), eliminating `<video>.currentTime` seek glitches.
+ */
+class SequentialWebCodecsVideoSource {
+  readonly track: DemuxedVideoTrack;
+  private readonly reader: StreamingSampleReader;
+  private readonly decoder: VideoDecoder;
+  private readonly decodedQueue: VideoFrame[] = [];
+  private decoderError: Error | null = null;
+  private nextSampleIndex = 0;
+  private flushed = false;
+  private currentFrame: VideoFrame | null = null;
+  private waiters: Array<() => void> = [];
+
+  private constructor(
+    blob: Blob,
+    track: DemuxedVideoTrack,
+    config: VideoDecoderConfig
+  ) {
+    this.track = track;
+    this.reader = new StreamingSampleReader(blob);
+    this.decoder = new VideoDecoder({
+      output: (frame) => {
+        // Keep queue sorted by presentation timestamp in case of minor timestamp jitter
+        if (
+          this.decodedQueue.length === 0 ||
+          frame.timestamp >= this.decodedQueue[this.decodedQueue.length - 1].timestamp
+        ) {
+          this.decodedQueue.push(frame);
+        } else {
+          let insertIdx = this.decodedQueue.length;
+          while (
+            insertIdx > 0 &&
+            this.decodedQueue[insertIdx - 1].timestamp > frame.timestamp
+          ) {
+            insertIdx--;
+          }
+          this.decodedQueue.splice(insertIdx, 0, frame);
+        }
+        this.notifyWaiters();
+      },
+      error: (err) => {
+        this.decoderError =
+          err instanceof Error ? err : new Error(String(err));
+        this.notifyWaiters();
+      },
+    });
+    this.decoder.configure(config);
+  }
+
+  static async tryCreate(
+    blob: Blob
+  ): Promise<SequentialWebCodecsVideoSource | null> {
+    if (
+      typeof VideoDecoder === 'undefined' ||
+      typeof EncodedVideoChunk === 'undefined'
+    ) {
+      return null;
+    }
+
+    const track = await demuxMp4VideoTrack(blob).catch(() => null);
+    if (!track || track.samples.length === 0) return null;
+
+    const hwModes: HardwareAcceleration[] = [
+      'prefer-hardware',
+      'no-preference',
+    ];
+    for (const hardwareAcceleration of hwModes) {
+      const config: VideoDecoderConfig = {
+        codec: track.codec,
+        codedWidth: track.codedWidth,
+        codedHeight: track.codedHeight,
+        ...(track.description ? { description: track.description } : {}),
+        hardwareAcceleration,
+        optimizeForLatency: false,
+      };
+      const support = await VideoDecoder.isConfigSupported(config).catch(() => ({
+        supported: false,
+      }));
+      if (support.supported) {
+        return new SequentialWebCodecsVideoSource(blob, track, config);
+      }
+    }
+
+    return null;
+  }
+
+  private notifyWaiters(): void {
+    if (this.waiters.length === 0) return;
+    const list = this.waiters;
+    this.waiters = [];
+    for (const fn of list) fn();
+  }
+
+  private waitForDecoderEvent(): Promise<void> {
+    return new Promise((resolve) => {
+      this.waiters.push(resolve);
+      window.setTimeout(resolve, 25);
+    });
+  }
+
+  private async pumpSamples(): Promise<void> {
+    if (this.decoderError) throw this.decoderError;
+
+    // Feed enough encoded samples to keep hardware decoder busy while bounding GPU memory
+    while (
+      this.nextSampleIndex < this.track.samples.length &&
+      this.decodedQueue.length < 8 &&
+      this.decoder.decodeQueueSize < 16
+    ) {
+      const s = this.track.samples[this.nextSampleIndex++];
+      const bytes = await this.reader.readSample(s.offset, s.size);
+      const chunk = new EncodedVideoChunk({
+        type: s.isKey ? 'key' : 'delta',
+        timestamp: s.ptsUs,
+        duration: s.durationUs,
+        data: bytes,
+      });
+      this.decoder.decode(chunk);
+    }
+
+    if (this.nextSampleIndex >= this.track.samples.length && !this.flushed) {
+      this.flushed = true;
+      await this.decoder.flush();
+      this.notifyWaiters();
+    }
+  }
+
+  /**
+   * Advances sequentially and returns the exact decoded `VideoFrame` covering `targetUs`.
+   * Never seeks backward; discards and closes older frames immediately.
+   */
+  async getFrameAt(targetUs: number): Promise<VideoFrame | null> {
+    while (true) {
+      if (this.decoderError) throw this.decoderError;
+
+      // Ensure we have at least one lookahead frame past targetUs (unless EOF)
+      while (
+        (this.decodedQueue.length === 0 ||
+          this.decodedQueue[this.decodedQueue.length - 1].timestamp <= targetUs) &&
+        !(this.flushed && this.decoder.decodeQueueSize === 0)
+      ) {
+        await this.pumpSamples();
+        if (this.decoderError) throw this.decoderError;
+        if (
+          this.decodedQueue.length > 0 &&
+          this.decodedQueue[this.decodedQueue.length - 1].timestamp > targetUs
+        ) {
+          break;
+        }
+        if (this.flushed && this.decoder.decodeQueueSize === 0) {
+          break;
+        }
+        await this.waitForDecoderEvent();
+      }
+
+      // Advance `currentFrame` while the next queued frame's timestamp is <= targetUs (+2ms tolerance)
+      while (
+        this.decodedQueue.length > 0 &&
+        (this.currentFrame === null ||
+          this.decodedQueue[0].timestamp <= targetUs + 2000)
+      ) {
+        const next = this.decodedQueue.shift()!;
+        if (this.currentFrame) {
+          this.currentFrame.close();
+        }
+        this.currentFrame = next;
+      }
+
+      return this.currentFrame;
+    }
+  }
+
+  close(): void {
+    if (this.currentFrame) {
+      this.currentFrame.close();
+      this.currentFrame = null;
+    }
+    while (this.decodedQueue.length > 0) {
+      this.decodedQueue.shift()?.close();
+    }
+    this.reader.dispose();
+    try {
+      if (this.decoder.state !== 'closed') {
+        this.decoder.close();
+      }
+    } catch {
+      // Already closed
+    }
+  }
+}
+
+/**
+ * Guarantees strictly monotonic decode timestamps (DTS) and valid non-negative
+ * composition time offsets (CTTS) when feeding `VideoEncoder` chunks to `mp4-muxer`,
+ * preventing negative `stts` wrap-around corruption even if a hardware encoder emits B-frames.
+ */
+class SafeVideoMuxerWriter {
+  private readonly muxer: Muxer<ArrayBufferTarget>;
+  private readonly fps: number;
+  private readonly pending: Array<{
+    data: Uint8Array;
+    type: 'key' | 'delta';
+    ptsUs: number;
+    durationUs: number;
+    meta?: EncodedVideoChunkMetadata;
+  }> = [];
+  private mode: 'detecting' | 'monotonic' | 'reordered' = 'detecting';
+  private emittedCount = 0;
+  private lastRawPtsUs = -Infinity;
+  private reorderShiftUs = 0;
+
+  constructor(muxer: Muxer<ArrayBufferTarget>, fps: number) {
+    this.muxer = muxer;
+    this.fps = fps;
+  }
+
+  push(chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata): void {
+    const data = new Uint8Array(chunk.byteLength);
+    chunk.copyTo(data);
+    const ptsUs = Math.max(0, chunk.timestamp);
+    const frameDurUs = Math.round(1_000_000 / this.fps);
+    const durationUs = chunk.duration && chunk.duration > 0 ? chunk.duration : frameDurUs;
+
+    if (this.mode === 'detecting') {
+      if (ptsUs < this.lastRawPtsUs) {
+        this.mode = 'reordered';
+        this.reorderShiftUs = frameDurUs * 6;
+        this.flushPending();
+      } else {
+        this.lastRawPtsUs = ptsUs;
+        this.pending.push({ data, type: chunk.type, ptsUs, durationUs, meta });
+        if (this.pending.length >= 12) {
+          this.mode = 'monotonic';
+          this.flushPending();
+        }
+        return;
+      }
+    }
+
+    this.writeOne({ data, type: chunk.type, ptsUs, durationUs, meta });
+  }
+
+  finalizePending(): void {
+    if (this.mode === 'detecting') {
+      this.mode = 'monotonic';
+    }
+    this.flushPending();
+  }
+
+  private flushPending(): void {
+    while (this.pending.length > 0) {
+      const item = this.pending.shift()!;
+      this.writeOne(item);
+    }
+  }
+
+  private writeOne(item: {
+    data: Uint8Array;
+    type: 'key' | 'delta';
+    ptsUs: number;
+    durationUs: number;
+    meta?: EncodedVideoChunkMetadata;
+  }): void {
+    const idx = this.emittedCount++;
+    const dtsUs = Math.round((idx * 1_000_000) / this.fps);
+    const nextDtsUs = Math.round(((idx + 1) * 1_000_000) / this.fps);
+    const exactDurUs = Math.max(1, nextDtsUs - dtsUs);
+
+    if (this.mode === 'monotonic' && item.ptsUs >= dtsUs - exactDurUs) {
+      this.muxer.addVideoChunkRaw(
+        item.data,
+        item.type,
+        dtsUs,
+        exactDurUs,
+        item.meta,
+        0
+      );
+      return;
+    }
+
+    // Reordered B-frame stream: guarantee non-negative unsigned CTTS & monotonic DTS
+    const shiftedPtsUs = item.ptsUs + this.reorderShiftUs;
+    const ctoUs = Math.max(0, shiftedPtsUs - dtsUs);
+    this.muxer.addVideoChunkRaw(
+      item.data,
+      item.type,
+      dtsUs + ctoUs,
+      exactDurUs,
+      item.meta,
+      ctoUs
+    );
+  }
+}
+
 function loadVideoElement(url: string): Promise<HTMLVideoElement> {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
@@ -881,37 +1255,103 @@ function loadVideoElement(url: string): Promise<HTMLVideoElement> {
     video.playsInline = true;
     video.preload = 'auto';
     video.crossOrigin = 'anonymous';
+    video.style.position = 'fixed';
+    video.style.left = '-99999px';
+    video.style.top = '-99999px';
+    video.style.width = '2px';
+    video.style.height = '2px';
+    video.style.opacity = '0.001';
+    video.style.pointerEvents = 'none';
+    document.body.appendChild(video);
+
+    const cleanupError = () => {
+      video.remove();
+      reject(new Error('Failed to load video for export.'));
+    };
+
     video.onloadeddata = () => resolve(video);
-    video.onerror = () => reject(new Error('Failed to load video for export.'));
+    video.onerror = cleanupError;
     video.src = url;
     video.load();
   });
 }
 
-function seekVideoFrame(video: HTMLVideoElement, timeSec: number): Promise<void> {
-  return new Promise((resolve) => {
-    const target = clamp(
-      timeSec,
-      0,
-      Math.max(0, (Number.isFinite(video.duration) ? video.duration : timeSec) - 0.005)
-    );
-    if (Math.abs(video.currentTime - target) < 0.001 && video.readyState >= 2) {
-      resolve();
-      return;
-    }
+/**
+ * Fallback frame seek for non-MP4 containers (e.g. WebM).
+ * Uses `createImageBitmap(video)` after `seeked` to force the browser to materialize
+ * the freshly decoded GPU frame instead of racing a fixed timeout.
+ */
+async function seekVideoFrameAndDraw(
+  video: HTMLVideoElement,
+  timeSec: number,
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): Promise<void> {
+  const maxTime = Number.isFinite(video.duration)
+    ? Math.max(0, video.duration - 0.004)
+    : timeSec;
+  const target = clamp(timeSec, 0, maxTime);
 
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      video.removeEventListener('seeked', finish);
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = window.setTimeout(finish, 1500);
-    video.addEventListener('seeked', finish, { once: true });
-    video.currentTime = target;
-  });
+  if (Math.abs(video.currentTime - target) >= 0.0008 || video.readyState < 2) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        video.removeEventListener('seeked', done);
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(done, 5000);
+      video.addEventListener('seeked', done, { once: true });
+      video.currentTime = target;
+    });
+
+    if (video.readyState < 2) {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          video.removeEventListener('canplay', finish);
+          clearTimeout(t);
+          resolve();
+        };
+        const t = window.setTimeout(finish, 2500);
+        video.addEventListener('canplay', finish, { once: true });
+      });
+    }
+  }
+
+  if (typeof createImageBitmap === 'function' && video.videoWidth > 0) {
+    try {
+      const bitmap = await createImageBitmap(video);
+      try {
+        const srcRatio = bitmap.width / bitmap.height;
+        const dstRatio = width / height;
+        let sx = 0;
+        let sy = 0;
+        let sw = bitmap.width;
+        let sh = bitmap.height;
+        if (srcRatio > dstRatio) {
+          sw = bitmap.height * dstRatio;
+          sx = (bitmap.width - sw) / 2;
+        } else {
+          sh = bitmap.width / dstRatio;
+          sy = (bitmap.height - sh) / 2;
+        }
+        ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, width, height);
+        return;
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through to direct drawImage
+    }
+  }
+
+  drawVideoOrBackdrop(ctx, video, width, height);
 }
 
 async function selectSupportedVideoCodec(
@@ -920,29 +1360,63 @@ async function selectSupportedVideoCodec(
   fps: number,
   bitrate: number
 ): Promise<VideoEncoderConfig> {
-  const candidates = [
-    'avc1.640028', // High Profile Level 4.0 (1080p)
-    'avc1.640032', // High Profile Level 5.0
-    'avc1.4d002a', // Main Profile Level 4.2
-    'avc1.42001f', // Baseline
-  ];
+  const maxDim = Math.max(width, height);
+  const needsLevel52 = maxDim > 2560 && fps > 30;
+  const needsLevel51 = maxDim > 2560;
+  const needsLevel42 = fps > 30 || maxDim > 1920;
 
-  for (const codec of candidates) {
-    const config: VideoEncoderConfig = {
-      codec,
-      width,
-      height,
-      bitrate,
-      framerate: fps,
-    };
-    const support = await VideoEncoder.isConfigSupported(config);
-    if (support.supported) {
-      return config;
+  // Pick appropriate H.264 High/Main Profile Level for resolution + FPS
+  const candidates = needsLevel52
+    ? ['avc1.640034', 'avc1.640033', 'avc1.640032', 'avc1.4d0034', 'avc1.4d0033']
+    : needsLevel51
+      ? ['avc1.640033', 'avc1.640034', 'avc1.640032', 'avc1.4d0033', 'avc1.4d0032']
+      : needsLevel42
+        ? ['avc1.64002a', 'avc1.640032', 'avc1.640033', 'avc1.4d002a', 'avc1.640028']
+        : ['avc1.640028', 'avc1.64002a', 'avc1.640032', 'avc1.4d002a', 'avc1.42001f'];
+
+  const hwModes: HardwareAcceleration[] = ['prefer-hardware', 'no-preference'];
+
+  for (const hardwareAcceleration of hwModes) {
+    for (const codec of candidates) {
+      // Prefer latencyMode: 'realtime' + VBR + avc format so hardware encoders disable B-frame
+      // reordering (IPPP frames = zero playback glitches across all players/phones/editors)
+      const preferredConfig: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        bitrateMode: 'variable',
+        latencyMode: 'realtime',
+        hardwareAcceleration,
+        avc: { format: 'avc' },
+      };
+      const support = await VideoEncoder.isConfigSupported(preferredConfig).catch(
+        () => ({ supported: false })
+      );
+      if (support.supported) {
+        return preferredConfig;
+      }
+
+      const fallbackConfig: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        avc: { format: 'avc' },
+      };
+      const fallbackSupport = await VideoEncoder.isConfigSupported(fallbackConfig).catch(
+        () => ({ supported: false })
+      );
+      if (fallbackSupport.supported) {
+        return fallbackConfig;
+      }
     }
   }
 
   throw new Error(
-    'Your browser does not support H.264 WebCodecs video encoding. Please use Chrome, Edge, or Safari.'
+    'Your browser does not support H.264 WebCodecs video encoding at this resolution and frame rate. Try 1080p or 30fps, or use Chrome/Edge/Safari.'
   );
 }
 
@@ -960,12 +1434,14 @@ async function decodeProjectAudio(
 
   let ctx: AudioContext | null = null;
   try {
-    const arrayBuffer = uploadedFile
+    let arrayBuffer: ArrayBuffer | null = uploadedFile
       ? await uploadedFile.arrayBuffer()
       : await (await fetch(videoUrl)).arrayBuffer();
 
     ctx = new AudioContextCtor();
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    // Pass arrayBuffer directly without .slice(0) so large videos don't double RAM usage
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+    arrayBuffer = null;
     return audioBuffer.length > 0 ? audioBuffer : null;
   } catch {
     // Silent video or unsupported audio stream
@@ -1002,7 +1478,7 @@ async function encodeAudioTrack(
     codec: codecConfig.webCodecsCodec,
     numberOfChannels,
     sampleRate,
-    bitrate: 128_000,
+    bitrate: 192_000,
   });
 
   const maxSamples = Math.min(
@@ -1057,7 +1533,10 @@ async function encodeAudioTrack(
 export async function exportProjectToMp4({
   project,
   uploadedFile,
+  overrideAudioBuffer,
   quality = '1080p',
+  fps: requestedFps,
+  bitratePreset = 'high',
   signal,
   onProgress,
 }: ExportMp4Options): Promise<Blob> {
@@ -1072,14 +1551,14 @@ export async function exportProjectToMp4({
   }
 
   const baseDims = ASPECT_DIMENSIONS[project.aspectRatio];
-  const scaleFactor = quality === '720p' ? 2 / 3 : 1;
+  const scaleFactor = getExportResolutionScale(quality);
   // H.264 requires even dimensions
   const width = Math.round((baseDims.width * scaleFactor) / 2) * 2;
   const height = Math.round((baseDims.height * scaleFactor) / 2) * 2;
-  const fps = Math.max(15, Math.min(60, project.fps || 30));
+  const fps = Math.max(15, Math.min(60, requestedFps ?? project.fps ?? 30));
   const durationSec = Math.max(0.5, project.durationSec);
   const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
-  const bitrate = quality === '1080p' ? 8_000_000 : 4_500_000;
+  const bitrate = computeExportBitrate(width, height, fps, bitratePreset);
 
   onProgress?.({ percent: 2, stage: 'Loading Sinhala fonts…' });
 
@@ -1087,7 +1566,15 @@ export async function exportProjectToMp4({
   await document.fonts.ready;
   const usedFonts = Array.from(new Set(project.lines.map((l) => l.fontFamily)));
   const extraDisplayLoads = [
+    '600 60px "Inter"',
+    '700 60px "Inter"',
+    '800 60px "Inter"',
+    '700 60px "Plus Jakarta Sans"',
+    '800 60px "Plus Jakarta Sans"',
+    '400 60px "Bebas Neue"',
+    '700 60px "Montserrat"',
     '800 60px "Montserrat"',
+    '900 60px "Montserrat"',
     'italic 900 60px "Montserrat"',
     '700 60px "Caveat"',
     '500 60px "Space Mono"',
@@ -1107,214 +1594,272 @@ export async function exportProjectToMp4({
 
   onProgress?.({ percent: 6, stage: 'Preparing video & audio tracks…' });
 
-  const videoEl = project.videoUrl
-    ? await loadVideoElement(project.videoUrl)
-    : null;
+  // Decode audio FIRST so any temporary file ArrayBuffer is freed before opening video codecs
+  const audioBuffer =
+    overrideAudioBuffer ??
+    (await decodeProjectAudio(uploadedFile, project.videoUrl));
 
-  const audioBuffer = await decodeProjectAudio(uploadedFile, project.videoUrl);
+  // Try sequential WebCodecs hardware VideoDecoder for MP4/MOV files (zero seek glitches!)
+  let webCodecsSource: SequentialWebCodecsVideoSource | null = null;
+  let videoEl: HTMLVideoElement | null = null;
 
-  // Probe supported audio encoder if source has audio
-  let audioCodecChoice: {
-    codec: 'aac' | 'opus';
-    webCodecsCodec: string;
-  } | null = null;
+  if (uploadedFile) {
+    webCodecsSource = await SequentialWebCodecsVideoSource.tryCreate(uploadedFile);
+  } else if (project.videoUrl) {
+    try {
+      const fetchedBlob = await (await fetch(project.videoUrl)).blob();
+      webCodecsSource = await SequentialWebCodecsVideoSource.tryCreate(fetchedBlob);
+    } catch {
+      webCodecsSource = null;
+    }
+  }
 
-  if (audioBuffer && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
-    const channels = Math.min(audioBuffer.numberOfChannels, 2);
-    const aacSupport = await AudioEncoder.isConfigSupported({
-      codec: 'mp4a.40.2',
-      numberOfChannels: channels,
-      sampleRate: audioBuffer.sampleRate,
-      bitrate: 128_000,
-    }).catch(() => ({ supported: false }));
+  if (!webCodecsSource && project.videoUrl) {
+    videoEl = await loadVideoElement(project.videoUrl);
+  }
 
-    if (aacSupport.supported) {
-      audioCodecChoice = { codec: 'aac', webCodecsCodec: 'mp4a.40.2' };
-    } else {
-      const opusSupport = await AudioEncoder.isConfigSupported({
-        codec: 'opus',
+  try {
+    // Probe supported audio encoder if source has audio
+    let audioCodecChoice: {
+      codec: 'aac' | 'opus';
+      webCodecsCodec: string;
+    } | null = null;
+
+    if (audioBuffer && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
+      const channels = Math.min(audioBuffer.numberOfChannels, 2);
+      const aacSupport = await AudioEncoder.isConfigSupported({
+        codec: 'mp4a.40.2',
         numberOfChannels: channels,
         sampleRate: audioBuffer.sampleRate,
-        bitrate: 128_000,
+        bitrate: 192_000,
       }).catch(() => ({ supported: false }));
-      if (opusSupport.supported) {
-        audioCodecChoice = { codec: 'opus', webCodecsCodec: 'opus' };
+
+      if (aacSupport.supported) {
+        audioCodecChoice = { codec: 'aac', webCodecsCodec: 'mp4a.40.2' };
+      } else {
+        const opusSupport = await AudioEncoder.isConfigSupported({
+          codec: 'opus',
+          numberOfChannels: channels,
+          sampleRate: audioBuffer.sampleRate,
+          bitrate: 192_000,
+        }).catch(() => ({ supported: false }));
+        if (opusSupport.supported) {
+          audioCodecChoice = { codec: 'opus', webCodecsCodec: 'opus' };
+        }
       }
     }
-  }
 
-  const videoConfig = await selectSupportedVideoCodec(width, height, fps, bitrate);
+    const videoConfig = await selectSupportedVideoCodec(width, height, fps, bitrate);
 
-  const target = new ArrayBufferTarget();
-  const muxer = new Muxer({
-    target,
-    fastStart: 'in-memory',
-    firstTimestampBehavior: 'offset',
-    video: {
-      codec: 'avc',
-      width,
-      height,
-      frameRate: fps,
-    },
-    ...(audioBuffer && audioCodecChoice
-      ? {
-          audio: {
-            codec: audioCodecChoice.codec,
-            numberOfChannels: Math.min(audioBuffer.numberOfChannels, 2),
-            sampleRate: audioBuffer.sampleRate,
-          },
-        }
-      : {}),
-  });
+    // Avoid peak RAM doubling on very large exports (>350 MB estimated)
+    const estimatedBytes = (bitrate / 8) * durationSec;
+    const fastStartMode: 'in-memory' | false =
+      estimatedBytes > 350 * 1024 * 1024 ? false : 'in-memory';
 
-  let videoEncoderError: Error | null = null;
-  const videoEncoder = new VideoEncoder({
-    output: (chunk, meta) => {
-      muxer.addVideoChunk(chunk, meta);
-    },
-    error: (err) => {
-      videoEncoderError = err instanceof Error ? err : new Error(String(err));
-    },
-  });
-  videoEncoder.configure(videoConfig);
+    const target = new ArrayBufferTarget();
+    const muxer = new Muxer({
+      target,
+      fastStart: fastStartMode,
+      firstTimestampBehavior: 'offset',
+      video: {
+        codec: 'avc',
+        width,
+        height,
+        frameRate: fps,
+      },
+      ...(audioBuffer && audioCodecChoice
+        ? {
+            audio: {
+              codec: audioCodecChoice.codec,
+              numberOfChannels: Math.min(audioBuffer.numberOfChannels, 2),
+              sampleRate: audioBuffer.sampleRate,
+            },
+          }
+        : {}),
+    });
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    videoEncoder.close();
-    throw new Error('Could not initialize 2D canvas context.');
-  }
+    const safeVideoWriter = new SafeVideoMuxerWriter(muxer, fps);
+    let videoEncoderError: Error | null = null;
+    const videoEncoder = new VideoEncoder({
+      output: (chunk, meta) => {
+        safeVideoWriter.push(chunk, meta);
+      },
+      error: (err) => {
+        videoEncoderError = err instanceof Error ? err : new Error(String(err));
+      },
+    });
+    videoEncoder.configure(videoConfig);
 
-  // Initialize AI Depth Caption segmenter if any line enables depthEffect on an uploaded video
-  const needsDepth = Boolean(
-    videoEl && project.lines.some((l) => l.depthEffect)
-  );
-  let depthSegmenter: ImageSegmenter | null = null;
-  let depthSrcCanvas: HTMLCanvasElement | null = null;
-  let depthSrcCtx: CanvasRenderingContext2D | null = null;
-  let depthFgCanvas: HTMLCanvasElement | null = null;
-
-  if (needsDepth) {
-    onProgress?.({ percent: 8, stage: 'Loading AI Depth segmentation model…' });
-    try {
-      depthSegmenter = await getDepthSegmenter();
-      depthSrcCanvas = document.createElement('canvas');
-      depthSrcCanvas.width = width;
-      depthSrcCanvas.height = height;
-      depthSrcCtx = depthSrcCanvas.getContext('2d');
-
-      depthFgCanvas = document.createElement('canvas');
-      depthFgCanvas.width = width;
-      depthFgCanvas.height = height;
-    } catch {
-      depthSegmenter = null;
-    }
-  }
-
-  // Render and encode each video frame
-  const frameDurationUs = Math.round(1_000_000 / fps);
-  const keyFrameInterval = Math.max(1, fps * 2);
-
-  for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-    if (signal?.aborted) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) {
       videoEncoder.close();
-      throw new DOMException('Export cancelled.', 'AbortError');
+      throw new Error('Could not initialize 2D canvas context.');
     }
-    if (videoEncoderError) {
-      videoEncoder.close();
-      throw videoEncoderError;
-    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
-    const currentSec = frameIdx / fps;
-    if (videoEl) {
-      await seekVideoFrame(videoEl, currentSec);
-    }
-
-    drawVideoOrBackdrop(ctx, videoEl, width, height);
-
-    const activeLine = project.lines.find(
-      (l) => currentSec >= l.startSec && currentSec < l.endSec
+    // Initialize AI Depth Caption segmenter if any line enables depthEffect on an uploaded video
+    const hasVideoSource = Boolean(webCodecsSource || videoEl);
+    const needsDepth = Boolean(
+      hasVideoSource && project.lines.some((l) => l.depthEffect)
     );
-    if (activeLine) {
-      const useDepthForFrame = Boolean(
-        activeLine.depthEffect &&
+    let depthSegmenter: ImageSegmenter | null = null;
+    let depthSrcCanvas: HTMLCanvasElement | null = null;
+    let depthSrcCtx: CanvasRenderingContext2D | null = null;
+    let depthFgCanvas: HTMLCanvasElement | null = null;
+
+    if (needsDepth) {
+      onProgress?.({ percent: 8, stage: 'Loading AI Depth segmentation model…' });
+      try {
+        depthSegmenter = await getDepthSegmenter();
+        depthSrcCanvas = document.createElement('canvas');
+        depthSrcCanvas.width = width;
+        depthSrcCanvas.height = height;
+        depthSrcCtx = depthSrcCanvas.getContext('2d');
+
+        depthFgCanvas = document.createElement('canvas');
+        depthFgCanvas.width = width;
+        depthFgCanvas.height = height;
+      } catch {
+        depthSegmenter = null;
+      }
+    }
+
+    // Render and encode each video frame with exact drift-free microsecond timestamps
+    const keyFrameInterval = Math.max(1, fps * 2);
+    const decoderModeLabel = webCodecsSource ? 'HW sequential' : 'compat';
+
+    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      if (signal?.aborted) {
+        videoEncoder.close();
+        throw new DOMException('Export cancelled.', 'AbortError');
+      }
+      if (videoEncoderError) {
+        videoEncoder.close();
+        throw videoEncoderError;
+      }
+
+      const timestampUs = Math.round((frameIdx * 1_000_000) / fps);
+      const nextTimestampUs = Math.round(((frameIdx + 1) * 1_000_000) / fps);
+      const currentSec = frameIdx / fps;
+
+      if (webCodecsSource) {
+        const decodedFrame = await webCodecsSource.getFrameAt(timestampUs);
+        if (decodedFrame) {
+          drawDecodedVideoFrame(
+            ctx,
+            decodedFrame,
+            webCodecsSource.track.rotationDeg,
+            width,
+            height
+          );
+        } else {
+          drawVideoOrBackdrop(ctx, null, width, height);
+        }
+      } else if (videoEl) {
+        await seekVideoFrameAndDraw(videoEl, currentSec, ctx, width, height);
+      } else {
+        drawVideoOrBackdrop(ctx, null, width, height);
+      }
+
+      const activeLine = project.lines.find(
+        (l) => currentSec >= l.startSec && currentSec < l.endSec
+      );
+      if (activeLine) {
+        const useDepthForFrame = Boolean(
+          activeLine.depthEffect &&
+            depthSegmenter &&
+            depthSrcCanvas &&
+            depthSrcCtx &&
+            depthFgCanvas
+        );
+
+        if (useDepthForFrame && depthSrcCtx) {
+          depthSrcCtx.drawImage(canvas, 0, 0);
+        }
+
+        drawCaptionLine(ctx, activeLine, currentSec, width, height, scaleFactor);
+
+        if (
+          useDepthForFrame &&
           depthSegmenter &&
           depthSrcCanvas &&
-          depthSrcCtx &&
           depthFgCanvas
-      );
-
-      if (useDepthForFrame && depthSrcCtx) {
-        depthSrcCtx.drawImage(canvas, 0, 0);
-      }
-
-      drawCaptionLine(ctx, activeLine, currentSec, width, height, scaleFactor);
-
-      if (
-        useDepthForFrame &&
-        depthSegmenter &&
-        depthSrcCanvas &&
-        depthFgCanvas
-      ) {
-        const ok = renderForegroundCutout(
-          depthSegmenter,
-          depthSrcCanvas,
-          depthFgCanvas,
-          activeLine.depthThreshold ?? 0.45
-        );
-        if (ok) {
-          ctx.drawImage(depthFgCanvas, 0, 0, width, height);
+        ) {
+          const ok = renderForegroundCutout(
+            depthSegmenter,
+            depthSrcCanvas,
+            depthFgCanvas,
+            activeLine.depthThreshold ?? 0.45
+          );
+          if (ok) {
+            ctx.drawImage(depthFgCanvas, 0, 0, width, height);
+          }
         }
       }
-    }
 
-    const videoFrame = new VideoFrame(canvas, {
-      timestamp: frameIdx * frameDurationUs,
-      duration: frameDurationUs,
-    });
-
-    videoEncoder.encode(videoFrame, {
-      keyFrame: frameIdx % keyFrameInterval === 0,
-    });
-    videoFrame.close();
-
-    // Backpressure guard so memory stays bounded
-    while (videoEncoder.encodeQueueSize > 8) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
-
-    if (frameIdx % 4 === 0 || frameIdx === totalFrames - 1) {
-      const ratio = (frameIdx + 1) / totalFrames;
-      const percent = Math.round(10 + ratio * (audioBuffer && audioCodecChoice ? 76 : 86));
-      onProgress?.({
-        percent,
-        stage: `Rendering frame ${frameIdx + 1} / ${totalFrames}…`,
+      const videoFrame = new VideoFrame(canvas, {
+        timestamp: timestampUs,
+        duration: Math.max(1, nextTimestampUs - timestampUs),
       });
+
+      videoEncoder.encode(videoFrame, {
+        keyFrame: frameIdx % keyFrameInterval === 0,
+      });
+      videoFrame.close();
+
+      // Tight GPU VRAM backpressure guard so encoder queue stays bounded on long high-res videos
+      while (videoEncoder.encodeQueueSize > 3) {
+        await new Promise((r) => setTimeout(r, 4));
+      }
+
+      if (frameIdx % 4 === 0 || frameIdx === totalFrames - 1) {
+        const ratio = (frameIdx + 1) / totalFrames;
+        const percent = Math.round(
+          10 + ratio * (audioBuffer && audioCodecChoice ? 76 : 86)
+        );
+        onProgress?.({
+          percent,
+          stage: `Rendering frame ${frameIdx + 1} / ${totalFrames} (${fps}fps · ${decoderModeLabel})…`,
+        });
+      }
+    }
+
+    onProgress?.({ percent: 88, stage: 'Finalizing video stream…' });
+    await videoEncoder.flush();
+    videoEncoder.close();
+    safeVideoWriter.finalizePending();
+    if (videoEncoderError) throw videoEncoderError;
+
+    // Encode original or denoised audio if present
+    if (audioBuffer && audioCodecChoice) {
+      onProgress?.({ percent: 92, stage: 'Encoding audio track…' });
+      await encodeAudioTrack(
+        audioBuffer,
+        muxer,
+        audioCodecChoice,
+        durationSec,
+        signal
+      );
+    }
+
+    onProgress?.({ percent: 98, stage: 'Packaging MP4 file…' });
+    muxer.finalize();
+    onProgress?.({ percent: 100, stage: 'Done!' });
+
+    return new Blob([target.buffer], { type: 'video/mp4' });
+  } finally {
+    if (webCodecsSource) {
+      webCodecsSource.close();
+    }
+    if (videoEl) {
+      videoEl.pause();
+      videoEl.removeAttribute('src');
+      videoEl.load();
+      videoEl.remove();
     }
   }
-
-  onProgress?.({ percent: 88, stage: 'Finalizing video stream…' });
-  await videoEncoder.flush();
-  videoEncoder.close();
-  if (videoEncoderError) throw videoEncoderError;
-
-  // Encode original audio if present
-  if (audioBuffer && audioCodecChoice) {
-    onProgress?.({ percent: 92, stage: 'Encoding audio track…' });
-    await encodeAudioTrack(
-      audioBuffer,
-      muxer,
-      audioCodecChoice,
-      durationSec,
-      signal
-    );
-  }
-
-  onProgress?.({ percent: 98, stage: 'Packaging MP4 file…' });
-  muxer.finalize();
-  onProgress?.({ percent: 100, stage: 'Done!' });
-
-  return new Blob([target.buffer], { type: 'video/mp4' });
 }

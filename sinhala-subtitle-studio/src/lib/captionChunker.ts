@@ -111,6 +111,8 @@ export function regroupCaptionLines(
         text: entry.word.text,
         startSec: entry.word.startSec,
         endSec: Math.max(entry.word.endSec, entry.word.startSec + 0.05),
+        ...(entry.word.isKeyWord ? { isKeyWord: true } : {}),
+        ...(entry.word.language ? { language: entry.word.language } : {}),
       }));
 
       output.push({
@@ -119,6 +121,9 @@ export function regroupCaptionLines(
         endSec,
         words,
         preset: firstStyle.preset,
+        stylePresetId: firstStyle.stylePresetId,
+        stylePreset: firstStyle.stylePreset,
+        timingMode: firstStyle.timingMode,
         fontFamily: firstStyle.fontFamily,
         fontSize: firstStyle.fontSize,
         yOffsetPercent: firstStyle.yOffsetPercent,

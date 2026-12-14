@@ -1,5 +1,7 @@
 // ─── Caption & Project Types ───────────────────────────────────────
 
+import type { CaptionStylePreset, TimingMode } from './captionStyles';
+
 /** Available animation presets for whole-word/line rendering */
 export type AnimationPreset =
   | 'pop'
@@ -92,6 +94,10 @@ export interface WordToken {
   text: string;
   startSec: number;
   endSec: number;
+  /** Manual star override to emphasize this word as a Key Word */
+  isKeyWord?: boolean;
+  /** Optional detected/overridden language for dual-font pairing */
+  language?: 'si' | 'en' | 'mixed';
 }
 
 /** One subtitle line containing whole-word tokens */
@@ -101,6 +107,12 @@ export interface CaptionLine {
   endSec: number;
   words: WordToken[];
   preset: AnimationPreset;
+  /** Optional Capify-inspired Sinhala-safe style preset ID (overrides legacy preset renderer) */
+  stylePresetId?: string;
+  /** Optional embedded resolved preset (for custom saved looks & JSON portability) */
+  stylePreset?: CaptionStylePreset;
+  /** Optional timing mode override ('word' | 'line') */
+  timingMode?: TimingMode;
   fontFamily: SinhalaFontFamily;
   fontSize: number;
   yOffsetPercent: number;
@@ -133,6 +145,9 @@ export interface CaptionLine {
 export type CaptionStyleConfig = Pick<
   CaptionLine,
   | 'preset'
+  | 'stylePresetId'
+  | 'stylePreset'
+  | 'timingMode'
   | 'fontFamily'
   | 'fontSize'
   | 'yOffsetPercent'

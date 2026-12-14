@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   Plus,
   Trash2,
@@ -11,8 +11,12 @@ import {
   CheckSquare,
   Square,
   SplitSquareHorizontal,
+  Star,
+  FileText,
+  FileJson,
 } from 'lucide-react';
 import type { CaptionLine, VideoProject } from '@/types/caption';
+import { getCaptionPresetById } from '@/data/captionPresets';
 import {
   singlishToSinhala,
   textToWordTokens,
@@ -39,6 +43,8 @@ interface SubtitleEditorPaneProps {
   onUpdateProject: (updater: (prev: VideoProject) => VideoProject) => void;
   onToggleSinglish: () => void;
   onTranscribeFile: (file: File) => void;
+  onImportSrtFile: (file: File) => void;
+  onImportJsonFile: (file: File) => void;
 }
 
 const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
@@ -58,10 +64,14 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
   onUpdateProject,
   onToggleSinglish,
   onTranscribeFile,
+  onImportSrtFile,
+  onImportJsonFile,
 }) => {
   const [singlishInputs, setSinglishInputs] = useState<
     Record<string, string>
   >({});
+  const srtFileInputRef = useRef<HTMLInputElement>(null);
+  const jsonFileInputRef = useRef<HTMLInputElement>(null);
 
   const totalLines = project.lines.length;
   const selectedCount = selectedLineIds.length;
@@ -92,6 +102,9 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
         },
       ],
       preset: lastLine?.preset ?? 'pop',
+      stylePresetId: lastLine?.stylePresetId,
+      stylePreset: lastLine?.stylePreset,
+      timingMode: lastLine?.timingMode,
       fontFamily: lastLine?.fontFamily ?? 'Noto Sans Sinhala',
       fontSize: lastLine?.fontSize ?? 60,
       yOffsetPercent: lastLine?.yOffsetPercent ?? 15,
@@ -139,6 +152,8 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
             l.words.map((w) => w.text).join(' '),
             updated.startSec,
             updated.endSec
+          ).map((w, idx) =>
+            l.words[idx]?.isKeyWord ? { ...w, isKeyWord: true } : w
           );
           return updated;
         }),
@@ -153,8 +168,32 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
         ...prev,
         lines: prev.lines.map((l) => {
           if (l.id !== lineId) return l;
-          const words = textToWordTokens(l.id, newText, l.startSec, l.endSec);
+          const prevStarredTexts = new Set(
+            l.words.filter((w) => w.isKeyWord).map((w) => w.text)
+          );
+          const words = textToWordTokens(l.id, newText, l.startSec, l.endSec).map(
+            (w) =>
+              prevStarredTexts.has(w.text) ? { ...w, isKeyWord: true } : w
+          );
           return { ...l, words };
+        }),
+      }));
+    },
+    [onUpdateProject]
+  );
+
+  const toggleWordKeyStar = useCallback(
+    (lineId: string, wordId: string) => {
+      onUpdateProject((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) => {
+          if (l.id !== lineId) return l;
+          return {
+            ...l,
+            words: l.words.map((w) =>
+              w.id === wordId ? { ...w, isKeyWord: !w.isKeyWord } : w
+            ),
+          };
         }),
       }));
     },
@@ -208,30 +247,82 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
             <Languages size={16} />
           </button>
           <button
+            onClick={addLine}
+            title="Add subtitle line manually"
+            className="rounded-md p-1.5 text-[#a0a0b8] hover:bg-[#24243a] hover:text-white"
+          >
+            <Plus size={16} />
+          </button>
+        </div>
+      </div>
+
+      {/* Caption Source Options: AI Generate · SRT Upload · JSON Upload */}
+      <div className="border-b border-[#2a2a3e] bg-[#14141e] px-3 py-2.5">
+        <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#a0a0b8]">
+          <span>Add / Generate Captions</span>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
             onClick={handleAutoTranscribeClick}
             disabled={isTranscribing}
             title={
               uploadedFile
-                ? 'Re-generate Sinhala subtitles from uploaded video'
-                : 'Auto-transcribe video/audio in Sinhala'
+                ? 'Generate Sinhala captions from uploaded video using Gemini AI'
+                : 'Pick a video/audio file to generate Sinhala captions with AI'
             }
-            className="flex items-center gap-1 rounded-md bg-[#6c5ce7]/20 px-2 py-1 text-xs font-medium text-[#b5acff] hover:bg-[#6c5ce7] hover:text-white disabled:opacity-50"
+            className="flex flex-col items-center justify-center gap-1 rounded-md border border-[#6c5ce7]/40 bg-[#6c5ce7]/20 px-1.5 py-2 text-[11px] font-medium text-[#d6d1ff] transition-colors hover:bg-[#6c5ce7] hover:text-white disabled:opacity-50"
           >
             {isTranscribing ? (
               <Loader2 size={14} className="animate-spin" />
             ) : (
               <Sparkles size={14} />
             )}
-            <span>AI</span>
+            <span>AI Generate</span>
           </button>
           <button
-            onClick={addLine}
-            title="Add subtitle line"
-            className="rounded-md p-1.5 text-[#a0a0b8] hover:bg-[#24243a] hover:text-white"
+            type="button"
+            onClick={() => srtFileInputRef.current?.click()}
+            disabled={isTranscribing}
+            title="Import captions from an .srt subtitle file"
+            className="flex flex-col items-center justify-center gap-1 rounded-md border border-[#2a2a3e] bg-[#1e1e30] px-1.5 py-2 text-[11px] font-medium text-[#c0c0d8] transition-colors hover:border-[#6c5ce7] hover:bg-[#24243a] hover:text-white disabled:opacity-50"
           >
-            <Plus size={16} />
+            <FileText size={14} className="text-[#8b7ef8]" />
+            <span>SRT Upload</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => jsonFileInputRef.current?.click()}
+            disabled={isTranscribing}
+            title="Import caption details from a .json file (Studio project, Whisper/Gemini, or caption array)"
+            className="flex flex-col items-center justify-center gap-1 rounded-md border border-[#2a2a3e] bg-[#1e1e30] px-1.5 py-2 text-[11px] font-medium text-[#c0c0d8] transition-colors hover:border-[#00cec9] hover:bg-[#24243a] hover:text-white disabled:opacity-50"
+          >
+            <FileJson size={14} className="text-[#00cec9]" />
+            <span>JSON Upload</span>
           </button>
         </div>
+        <input
+          ref={srtFileInputRef}
+          type="file"
+          accept=".srt,text/plain"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onImportSrtFile(f);
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
+        <input
+          ref={jsonFileInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onImportJsonFile(f);
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
       </div>
 
       {/* Subtitle Separation Level (Words per line) */}
@@ -307,11 +398,18 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
           </div>
         )}
         {project.lines.length === 0 && (
-          <div className="mt-8 text-center text-sm text-[#4a4a6a]">
-            No subtitle lines yet.
-            <br />
-            Upload a video to auto-generate Sinhala subtitles, or click{' '}
-            <strong>+</strong>.
+          <div className="mt-6 rounded-xl border border-dashed border-[#2a2a3e] bg-[#14141e] p-4 text-center">
+            <p className="text-xs font-medium text-[#c0c0d8]">
+              No captions added yet
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#7c7c9a]">
+              Choose an option above to add captions:
+              <br />
+              <strong className="text-[#c7c0ff]">AI Generate</strong>,{' '}
+              <strong className="text-[#c7c0ff]">SRT Upload</strong>,{' '}
+              <strong className="text-[#00cec9]">JSON Upload</strong>, or click{' '}
+              <strong className="text-white">+</strong> to type manually.
+            </p>
           </div>
         )}
         {project.lines.map((line) => {
@@ -386,13 +484,17 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   className="w-14 rounded border border-[#2a2a3e] bg-[#0f0f14] px-1.5 py-0.5 text-xs text-white"
                 />
-                <span className="ml-auto flex items-center gap-1 text-[10px] uppercase">
+                <span className="ml-auto flex items-center gap-1 truncate text-[10px] uppercase">
                   {line.depthEffect && (
                     <span className="rounded bg-[#6c5ce7]/30 px-1 py-0.5 text-[9px] font-bold text-[#c7c0ff]">
                       3D
                     </span>
                   )}
-                  {line.preset}
+                  <span className="max-w-[92px] truncate">
+                    {line.stylePreset?.name ??
+                      getCaptionPresetById(line.stylePresetId)?.name ??
+                      line.preset}
+                  </span>
                 </span>
                 <button
                   onClick={(e) => {
@@ -446,6 +548,38 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
                   }}
                 >
                   {lineText}
+                </div>
+              )}
+
+              {/* Key Word Star Override Chips (visible on single selected line) */}
+              {isSingleSelected && line.words.length > 0 && (
+                <div
+                  className="mt-2 flex flex-wrap items-center gap-1 border-t border-[#2a2a3e]/70 pt-1.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span className="text-[9px] uppercase tracking-wider text-[#6d6d8a]">
+                    Key Word:
+                  </span>
+                  {line.words.map((w) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => toggleWordKeyStar(line.id, w.id)}
+                      title="Star word for emphasis (scale, gradient & glow)"
+                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                        w.isKeyWord
+                          ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/50'
+                          : 'bg-[#14141e] text-[#a0a0b8] hover:bg-[#2a2a42] hover:text-white'
+                      }`}
+                      style={{ fontFamily: line.fontFamily }}
+                    >
+                      <Star
+                        size={9}
+                        className={w.isKeyWord ? 'fill-amber-300 text-amber-300' : ''}
+                      />
+                      <span>{w.text}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>

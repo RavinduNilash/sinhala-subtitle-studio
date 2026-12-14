@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   X,
   Download,
@@ -10,11 +10,17 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  Gauge,
 } from 'lucide-react';
 import { ASPECT_DIMENSIONS, type VideoProject } from '@/types/caption';
 import { linesToSrt } from '@/lib/srtUtils';
+import { demuxMp4VideoTrack } from '@/lib/mp4Demuxer';
 import {
+  computeExportBitrate,
   exportProjectToMp4,
+  getExportResolutionScale,
+  type ExportBitratePreset,
+  type ExportFps,
   type ExportQuality,
   type Mp4ExportProgress,
 } from '@/lib/mp4Exporter';
@@ -22,27 +28,91 @@ import {
 interface ExportModalProps {
   project: VideoProject;
   uploadedFile: File | null;
+  cleanedAudioBuffer?: AudioBuffer | null;
   isOpen: boolean;
   onClose: () => void;
 }
 
+const FPS_OPTIONS: Array<{ value: ExportFps; label: string; tag: string }> = [
+  { value: 24, label: '24 fps', tag: 'Cinema' },
+  { value: 25, label: '25 fps', tag: 'PAL' },
+  { value: 30, label: '30 fps', tag: 'Standard' },
+  { value: 50, label: '50 fps', tag: 'Smooth' },
+  { value: 60, label: '60 fps', tag: 'Ultra' },
+];
+
+const BITRATE_OPTIONS: Array<{
+  value: ExportBitratePreset;
+  label: string;
+  desc: string;
+}> = [
+  { value: 'balanced', label: 'Balanced', desc: 'Smaller file' },
+  { value: 'high', label: 'High', desc: 'Recommended' },
+  { value: 'ultra', label: 'Ultra', desc: 'Max sharpness' },
+];
+
 const ExportModal: React.FC<ExportModalProps> = ({
   project,
   uploadedFile,
+  cleanedAudioBuffer,
   isOpen,
   onClose,
 }) => {
   const [quality, setQuality] = useState<ExportQuality>('1080p');
+  const [fps, setFps] = useState<ExportFps>(
+    ([24, 25, 30, 50, 60].includes(project.fps) ? project.fps : 30) as ExportFps
+  );
+  const [bitratePreset, setBitratePreset] =
+    useState<ExportBitratePreset>('high');
   const [isRendering, setIsRendering] = useState(false);
   const [progress, setProgress] = useState<Mp4ExportProgress | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState(false);
+  const [sourceInfo, setSourceInfo] = useState<{
+    width: number;
+    height: number;
+    fps: number;
+    codec: string;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  // Auto-detect source MP4/MOV resolution & FPS and pre-select the nearest matching FPS
+  useEffect(() => {
+    if (!isOpen || !uploadedFile) {
+      setSourceInfo(null);
+      return;
+    }
+    let cancelled = false;
+    void demuxMp4VideoTrack(uploadedFile)
+      .then((track) => {
+        if (cancelled || !track) return;
+        setSourceInfo({
+          width: track.displayWidth,
+          height: track.displayHeight,
+          fps: track.estimatedFps,
+          codec: track.codec,
+        });
+        const allowed: ExportFps[] = [24, 25, 30, 50, 60];
+        const nearest = allowed.reduce((best, cand) =>
+          Math.abs(cand - track.estimatedFps) < Math.abs(best - track.estimatedFps)
+            ? cand
+            : best
+        );
+        setFps(nearest);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, uploadedFile]);
+
   const dims = ASPECT_DIMENSIONS[project.aspectRatio];
-  const scaleFactor = quality === '720p' ? 2 / 3 : 1;
+  const scaleFactor = getExportResolutionScale(quality);
   const outWidth = Math.round((dims.width * scaleFactor) / 2) * 2;
   const outHeight = Math.round((dims.height * scaleFactor) / 2) * 2;
+  const targetBitrateMbps = (
+    computeExportBitrate(outWidth, outHeight, fps, bitratePreset) / 1_000_000
+  ).toFixed(1);
 
   const downloadBlob = useCallback((blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
@@ -66,15 +136,19 @@ const ExportModal: React.FC<ExportModalProps> = ({
       const mp4Blob = await exportProjectToMp4({
         project,
         uploadedFile,
+        overrideAudioBuffer: cleanedAudioBuffer ?? null,
         quality,
+        fps,
+        bitratePreset,
         signal: controller.signal,
         onProgress: setProgress,
       });
 
-      const safeTitle = (project.title || 'sinhala-subtitled-video')
-        .replace(/[^a-zA-Z0-9\u0D80-\u0DFF _-]+/g, '')
-        .trim() || 'sinhala-subtitled-video';
-      downloadBlob(mp4Blob, `${safeTitle}.mp4`);
+      const safeTitle =
+        (project.title || 'sinhala-subtitled-video')
+          .replace(/[^a-zA-Z0-9\u0D80-\u0DFF _-]+/g, '')
+          .trim() || 'sinhala-subtitled-video';
+      downloadBlob(mp4Blob, `${safeTitle}_${quality}_${fps}fps.mp4`);
       setExportSuccess(true);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -88,7 +162,15 @@ const ExportModal: React.FC<ExportModalProps> = ({
       setIsRendering(false);
       abortRef.current = null;
     }
-  }, [project, uploadedFile, quality, downloadBlob]);
+  }, [
+    project,
+    uploadedFile,
+    cleanedAudioBuffer,
+    quality,
+    fps,
+    bitratePreset,
+    downloadBlob,
+  ]);
 
   const handleCancelRender = useCallback(() => {
     abortRef.current?.abort();
@@ -121,7 +203,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-xl border border-[#2a2a3e] bg-[#1a1a24] p-6 shadow-2xl">
+      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[#2a2a3e] bg-[#1a1a24] p-6 shadow-2xl">
         {/* Header */}
         <div className="mb-5 flex items-center justify-between">
           <h2 className="text-xl font-bold text-white">Export Video & Files</h2>
@@ -143,45 +225,133 @@ const ExportModal: React.FC<ExportModalProps> = ({
                   Export MP4 Video (Burned-In Subtitles)
                 </h3>
                 <p className="text-xs text-[#a0a0b8]">
-                  {outWidth}×{outHeight} · {project.fps}fps ·{' '}
-                  {project.durationSec.toFixed(1)}s · H.264 MP4 + Audio
+                  {outWidth}×{outHeight} · {fps}fps · ~{targetBitrateMbps} Mbps ·{' '}
+                  {project.durationSec.toFixed(1)}s ·{' '}
+                  {cleanedAudioBuffer ? (
+                    <span className="font-medium text-emerald-300">
+                      Denoised Audio
+                    </span>
+                  ) : (
+                    '192k Audio'
+                  )}
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Quality selector */}
-          <div className="mb-3 grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={isRendering}
-              onClick={() => setQuality('1080p')}
-              className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                quality === '1080p'
-                  ? 'border-[#6c5ce7] bg-[#6c5ce7]/20 text-white'
-                  : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
-              }`}
-            >
-              <div className="font-semibold">1080p Full HD</div>
-              <div className="text-[11px] opacity-75">
-                {dims.width}×{dims.height} · Best quality
-              </div>
-            </button>
-            <button
-              type="button"
-              disabled={isRendering}
-              onClick={() => setQuality('720p')}
-              className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                quality === '720p'
-                  ? 'border-[#6c5ce7] bg-[#6c5ce7]/20 text-white'
-                  : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
-              }`}
-            >
-              <div className="font-semibold">720p Fast</div>
-              <div className="text-[11px] opacity-75">
-                Faster export · Smaller file
-              </div>
-            </button>
+          {/* Resolution selector */}
+          <div className="mb-3">
+            <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-[#a0a0b8]">
+              Resolution
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                disabled={isRendering}
+                onClick={() => setQuality('2160p')}
+                className={`rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
+                  quality === '2160p'
+                    ? 'border-[#6c5ce7] bg-[#6c5ce7]/20 text-white'
+                    : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
+                }`}
+              >
+                <div className="font-semibold">4K Ultra</div>
+                <div className="text-[10px] opacity-75">
+                  {dims.width * 2}×{dims.height * 2}
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={isRendering}
+                onClick={() => setQuality('1080p')}
+                className={`rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
+                  quality === '1080p'
+                    ? 'border-[#6c5ce7] bg-[#6c5ce7]/20 text-white'
+                    : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
+                }`}
+              >
+                <div className="font-semibold">1080p HD</div>
+                <div className="text-[10px] opacity-75">
+                  {dims.width}×{dims.height}
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={isRendering}
+                onClick={() => setQuality('720p')}
+                className={`rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
+                  quality === '720p'
+                    ? 'border-[#6c5ce7] bg-[#6c5ce7]/20 text-white'
+                    : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
+                }`}
+              >
+                <div className="font-semibold">720p Fast</div>
+                <div className="text-[10px] opacity-75">
+                  {Math.round((dims.width * 2) / 3 / 2) * 2}×
+                  {Math.round((dims.height * 2) / 3 / 2) * 2}
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Frame Rate selector */}
+          <div className="mb-3">
+            <label className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#a0a0b8]">
+              <span className="flex items-center gap-1">
+                <Gauge size={12} className="text-[#8b7ef8]" /> Frame Rate (FPS)
+              </span>
+              <span className="font-normal normal-case text-[#c7c0ff]">
+                {sourceInfo
+                  ? `Source: ${sourceInfo.width}×${sourceInfo.height} · ${sourceInfo.fps.toFixed(1)}fps`
+                  : 'Match source video FPS for smoothest motion'}
+              </span>
+            </label>
+            <div className="grid grid-cols-5 gap-1.5">
+              {FPS_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={isRendering}
+                  onClick={() => setFps(opt.value)}
+                  className={`rounded-lg border px-1.5 py-1.5 text-center transition-colors ${
+                    fps === opt.value
+                      ? 'border-[#6c5ce7] bg-[#6c5ce7]/25 text-white'
+                      : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{opt.value}</div>
+                  <div className="text-[9px] opacity-75">{opt.tag}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Bitrate / Sharpness selector */}
+          <div className="mb-4">
+            <label className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#a0a0b8]">
+              <span>Encoding Quality (VBR)</span>
+              <span className="font-mono text-[10px] text-[#c7c0ff]">
+                ~{targetBitrateMbps} Mbps
+              </span>
+            </label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {BITRATE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={isRendering}
+                  onClick={() => setBitratePreset(opt.value)}
+                  className={`rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                    bitratePreset === opt.value
+                      ? 'border-[#6c5ce7] bg-[#6c5ce7]/25 text-white'
+                      : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{opt.label}</div>
+                  <div className="text-[9px] opacity-75">{opt.desc}</div>
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Progress bar */}
@@ -231,7 +401,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#6c5ce7] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#7c6cf7]"
             >
               <Download size={16} />
-              Render &amp; Download MP4
+              Render &amp; Download MP4 ({quality} · {fps}fps)
             </button>
           )}
         </div>

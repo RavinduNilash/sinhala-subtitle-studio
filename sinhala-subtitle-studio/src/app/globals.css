@@ -6,7 +6,7 @@
 @font-face {
   font-family: 'Noto Sans Sinhala';
   src: url('/fonts/NotoSansSinhala-Bold.ttf') format('truetype');
-  font-weight: 400 800;
+  font-weight: 400 900;
   font-style: normal;
   font-display: swap;
 }
@@ -14,7 +14,7 @@
 @font-face {
   font-family: 'Noto Serif Sinhala';
   src: url('/fonts/NotoSerifSinhala-Bold.ttf') format('truetype');
-  font-weight: 400 800;
+  font-weight: 400 900;
   font-style: normal;
   font-display: swap;
 }
@@ -22,7 +22,7 @@
 @font-face {
   font-family: 'Gemunu Libre';
   src: url('/fonts/GemunuLibre-Bold.ttf') format('truetype');
-  font-weight: 400 800;
+  font-weight: 400 900;
   font-style: normal;
   font-display: swap;
 }
@@ -30,7 +30,7 @@
 @font-face {
   font-family: 'Abhaya Libre';
   src: url('/fonts/AbhayaLibre-Bold.ttf') format('truetype');
-  font-weight: 700;
+  font-weight: 400 900;
   font-style: normal;
   font-display: swap;
 }

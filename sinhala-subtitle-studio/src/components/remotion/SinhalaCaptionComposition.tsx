@@ -3,6 +3,7 @@
 import React from 'react';
 import {
   AbsoluteFill,
+  Audio,
   OffthreadVideo,
   useCurrentFrame,
   useVideoConfig,
@@ -20,10 +21,13 @@ import NeonSplitPreset from './presets/NeonSplitPreset';
 import HandwrittenPreset from './presets/HandwrittenPreset';
 import MonoBoxPreset from './presets/MonoBoxPreset';
 import EditorialSerifPreset from './presets/EditorialSerifPreset';
+import StyledCaptionPreset from './presets/StyledCaptionPreset';
 import DepthForegroundLayer from './DepthForegroundLayer';
+import { resolveEffectivePreset } from '@/lib/captionStyleEngine';
 
 export interface SinhalaCaptionCompositionProps {
   videoUrl: string;
+  cleanedAudioUrl?: string;
   lines: CaptionLine[];
   showSafeZones: boolean;
 }
@@ -48,6 +52,11 @@ function hexToRgba(hex: string, alpha: number): string {
 const PresetRenderer: React.FC<{
   line: CaptionLine;
 }> = ({ line }) => {
+  const effectivePreset = resolveEffectivePreset(line);
+  if (effectivePreset) {
+    return <StyledCaptionPreset line={line} preset={effectivePreset} />;
+  }
+
   const presetProps = {
     words: line.words,
     fontFamily: line.fontFamily,
@@ -97,6 +106,7 @@ const PresetRenderer: React.FC<{
 
 const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
   videoUrl,
+  cleanedAudioUrl,
   lines,
   showSafeZones,
 }) => {
@@ -109,8 +119,13 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
     (l) => currentSec >= l.startSec && currentSec < l.endSec
   );
 
+  const hasStyledPreset = Boolean(
+    activeLine && resolveEffectivePreset(activeLine)
+  );
   const bgOpacity =
-    activeLine?.preset === 'monoBox' ? 0 : (activeLine?.backgroundOpacity ?? 0);
+    activeLine?.preset === 'monoBox' || hasStyledPreset
+      ? 0
+      : (activeLine?.backgroundOpacity ?? 0);
   const bgColor = activeLine?.backgroundColor ?? '#000000';
   const depthEnabled = Boolean(activeLine?.depthEffect && videoUrl);
   const align = activeLine?.textAlign ?? 'center';
@@ -125,10 +140,14 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
     <AbsoluteFill style={{ backgroundColor: '#0a0a0a' }}>
       {/* Video layer or placeholder */}
       {videoUrl ? (
-        <OffthreadVideo
-          src={videoUrl}
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-        />
+        <>
+          <OffthreadVideo
+            src={videoUrl}
+            muted={Boolean(cleanedAudioUrl)}
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
+          {cleanedAudioUrl && <Audio src={cleanedAudioUrl} />}
+        </>
       ) : (
         <AbsoluteFill
           style={{

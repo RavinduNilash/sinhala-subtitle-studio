@@ -32,8 +32,23 @@ import {
   type SinhalaFontFamily,
   type VideoProject,
 } from '@/types/caption';
+import type {
+  CaptionStylePreset,
+  SavedCustomLook,
+  TimingMode,
+} from '@/types/captionStyles';
 import { STYLE_TEMPLATES } from '@/data/styleTemplates';
-import { linesToSrt, parseSrtToLines } from '@/lib/srtUtils';
+import {
+  presetToLineUpdates,
+  resolveEffectivePreset,
+} from '@/lib/captionStyleEngine';
+import {
+  deleteCustomLook,
+  loadSavedCustomLooks,
+  saveCustomLook,
+} from '@/lib/customLooksStorage';
+import CaptionStyleGallery from './CaptionStyleGallery';
+import { linesToSrt } from '@/lib/srtUtils';
 import {
   saveProjectToFirestore,
   loadProjectFromFirestore,
@@ -49,6 +64,8 @@ interface StyleInspectorPaneProps {
   onSelectAllLines: () => void;
   onSelectSingleLine: (id: string) => void;
   onUpdateProject: (updater: (prev: VideoProject) => VideoProject) => void;
+  onImportSrtFile: (file: File) => void;
+  onImportJsonFile: (file: File) => void;
   onOpenExportModal: () => void;
 }
 
@@ -68,13 +85,21 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   onSelectAllLines,
   onSelectSingleLine,
   onUpdateProject,
+  onImportSrtFile,
+  onImportJsonFile,
   onOpenExportModal,
 }) => {
   const srtInputRef = useRef<HTMLInputElement>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
   const [appliedAllFeedback, setAppliedAllFeedback] = useState(false);
   const [depthModelStatus, setDepthModelStatus] =
     useState<DepthModelStatus>('idle');
   const [depthModelError, setDepthModelError] = useState<string | null>(null);
+  const [savedLooks, setSavedLooks] = useState<SavedCustomLook[]>([]);
+
+  useEffect(() => {
+    setSavedLooks(loadSavedCustomLooks());
+  }, []);
 
   useEffect(() => {
     return subscribeDepthModelStatus((status, err) => {
@@ -108,15 +133,90 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   const applyTemplateToSelected = useCallback(
     (style: CaptionStyleConfig) => {
       if (selectedLineIds.length === 0) return;
-      updateSelectedLines(style);
+      updateSelectedLines({
+        ...style,
+        stylePresetId: undefined,
+        stylePreset: undefined,
+      });
     },
     [selectedLineIds.length, updateSelectedLines]
   );
+
+  const applyCaptionStylePreset = useCallback(
+    (preset: CaptionStylePreset) => {
+      if (selectedLineIds.length === 0) return;
+      updateSelectedLines(presetToLineUpdates(preset));
+    },
+    [selectedLineIds.length, updateSelectedLines]
+  );
+
+  const handleSaveCurrentLook = useCallback(
+    (name: string) => {
+      if (!primaryLine) return;
+      const resolved = resolveEffectivePreset(primaryLine);
+      const basePreset: CaptionStylePreset = resolved ?? {
+        id: `custom-${Date.now()}`,
+        name,
+        family: 'Trending',
+        timingMode: primaryLine.timingMode ?? 'word',
+        maxWordsPerLine: 4,
+        typography: {
+          sinhalaFont: primaryLine.fontFamily,
+          englishFont: 'Inter',
+          baseFontSizePx: primaryLine.fontSize,
+          keyWordScale: 1.2,
+          fontWeight: 700,
+          lineHeight: Math.max(1.3, primaryLine.lineSpacing ?? 1.32),
+          letterSpacingPx: primaryLine.letterSpacing ?? 0,
+        },
+        palette: {
+          textColor: primaryLine.textColor,
+          spokenWordColor: primaryLine.highlightColor,
+          keyWordColor: primaryLine.highlightColor,
+          strokeColor: primaryLine.strokeColor,
+          strokeWidthPx: primaryLine.strokeWidth ?? 2,
+          shadowColor: primaryLine.shadowEnabled
+            ? 'rgba(0,0,0,0.72)'
+            : undefined,
+          shadowBlurPx: primaryLine.shadowEnabled ? 12 : 0,
+          shadowOffsetYPx: primaryLine.shadowEnabled ? 3 : 0,
+        },
+        motion: {
+          entry: 'pop',
+          durationMs: 170,
+          easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+          ambient: 'none',
+        },
+        safeArea: {
+          xPercent: 50,
+          yPercent: Math.max(14, Math.min(96, 100 - primaryLine.yOffsetPercent)),
+          maxWidthPercent: 78,
+        },
+      };
+
+      const updated = saveCustomLook(name, {
+        ...basePreset,
+        safeArea: {
+          ...basePreset.safeArea,
+          yPercent: Math.max(14, Math.min(96, 100 - primaryLine.yOffsetPercent)),
+        },
+      });
+      setSavedLooks(updated);
+    },
+    [primaryLine]
+  );
+
+  const handleDeleteSavedLook = useCallback((id: string) => {
+    setSavedLooks(deleteCustomLook(id));
+  }, []);
 
   const applyPrimaryStyleToAll = useCallback(() => {
     if (!primaryLine) return;
     const sharedStyle: CaptionStyleConfig = {
       preset: primaryLine.preset,
+      stylePresetId: primaryLine.stylePresetId,
+      stylePreset: primaryLine.stylePreset,
+      timingMode: primaryLine.timingMode,
       fontFamily: primaryLine.fontFamily,
       fontSize: primaryLine.fontSize,
       yOffsetPercent: primaryLine.yOffsetPercent,
@@ -146,29 +246,19 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   const handleSrtImport = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        const content = reader.result as string;
-        const lines = parseSrtToLines(content, {
-          preset: 'karaoke',
-          fontFamily: 'Noto Sans Sinhala',
-          fontSize: 60,
-          yOffsetPercent: 15,
-          textColor: '#FFFFFF',
-          highlightColor: '#FFD93D',
-          strokeColor: '#000000',
-        });
-        onUpdateProject((prev) => ({
-          ...prev,
-          lines: [...prev.lines, ...lines],
-        }));
-      };
-      reader.readAsText(file);
+      if (file) onImportSrtFile(file);
       if (srtInputRef.current) srtInputRef.current.value = '';
     },
-    [onUpdateProject]
+    [onImportSrtFile]
+  );
+
+  const handleJsonImport = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) onImportJsonFile(file);
+      if (jsonInputRef.current) jsonInputRef.current.value = '';
+    },
+    [onImportJsonFile]
   );
 
   const handleSrtExport = useCallback(() => {
@@ -223,6 +313,11 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   const lineSpacing = primaryLine?.lineSpacing ?? 1.25;
   const depthEffect = primaryLine?.depthEffect ?? false;
   const depthThreshold = primaryLine?.depthThreshold ?? 0.45;
+  const activeStyledPreset = primaryLine
+    ? resolveEffectivePreset(primaryLine)
+    : null;
+  const activeTimingMode: TimingMode =
+    primaryLine?.timingMode ?? activeStyledPreset?.timingMode ?? 'word';
 
   const clampNum = (v: number, min: number, max: number) =>
     Math.max(min, Math.min(max, v));
@@ -299,10 +394,49 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
       <div className="flex-1 overflow-y-auto px-4 py-3">
         {primaryLine ? (
           <div className="space-y-5">
-            {/* 1-Click Style Templates */}
+            {/* Capify-inspired Sinhala-Safe Style Presets Gallery (32 presets + Saved Looks) */}
+            <CaptionStyleGallery
+              activePresetId={primaryLine.stylePresetId}
+              savedLooks={savedLooks}
+              onSelectPreset={applyCaptionStylePreset}
+              onSaveCurrentLook={handleSaveCurrentLook}
+              onDeleteSavedLook={handleDeleteSavedLook}
+            />
+
+            {/* Timing Mode Toggle (Word vs Line) when a Styled Preset is active */}
+            {activeStyledPreset && (
+              <div className="rounded-lg border border-[#2a2a3e] bg-[#14141e] p-2">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#a0a0b8]">
+                  <span className="font-medium">
+                    {activeStyledPreset.name}
+                  </span>
+                  <span className="rounded bg-[#6c5ce7]/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#c7c0ff]">
+                    {activeStyledPreset.family}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 rounded-md bg-[#0f0f14] p-0.5">
+                  {(['word', 'line'] as TimingMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => updateSelectedLines({ timingMode: mode })}
+                      className={`rounded py-1 text-[11px] font-medium capitalize transition-colors ${
+                        activeTimingMode === mode
+                          ? 'bg-[#6c5ce7] text-white'
+                          : 'text-[#a0a0b8] hover:text-white'
+                      }`}
+                    >
+                      {mode === 'word' ? 'Word Timing' : 'Line Timing'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 1-Click Legacy Quick Templates */}
             <div>
               <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#a0a0b8]">
-                <Wand2 size={12} /> Quick Templates
+                <Wand2 size={12} /> Studio Templates
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 {STYLE_TEMPLATES.map((tpl) => (
@@ -438,10 +572,16 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                 {ANIMATION_PRESETS.map((p) => (
                   <button
                     key={p.id}
-                    onClick={() => updateSelectedLines({ preset: p.id })}
+                    onClick={() =>
+                      updateSelectedLines({
+                        preset: p.id,
+                        stylePresetId: undefined,
+                        stylePreset: undefined,
+                      })
+                    }
                     title={p.description}
                     className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
-                      primaryLine.preset === p.id
+                      !primaryLine.stylePresetId && primaryLine.preset === p.id
                         ? 'bg-[#6c5ce7] text-white'
                         : 'bg-[#24243a] text-[#a0a0b8] hover:text-white'
                     }`}
@@ -886,13 +1026,19 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
           >
             <FileDown size={12} /> SRT ↓
           </button>
+          <button
+            onClick={() => jsonInputRef.current?.click()}
+            className="flex items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
+          >
+            <FileUp size={12} /> JSON ↑
+          </button>
+          <button
+            onClick={handleJsonDownload}
+            className="flex items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
+          >
+            <FileDown size={12} /> JSON ↓
+          </button>
         </div>
-        <button
-          onClick={handleJsonDownload}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md bg-[#24243a] px-2 py-1.5 text-xs text-[#a0a0b8] hover:text-white"
-        >
-          <FileDown size={12} /> JSON Download
-        </button>
         <button
           onClick={onOpenExportModal}
           className="flex w-full items-center justify-center gap-2 rounded-md bg-[#6c5ce7] px-3 py-2 text-sm font-medium text-white hover:bg-[#7c6cf7]"
@@ -903,8 +1049,15 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
         <input
           ref={srtInputRef}
           type="file"
-          accept=".srt"
+          accept=".srt,text/plain"
           onChange={handleSrtImport}
+          className="hidden"
+        />
+        <input
+          ref={jsonInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={handleJsonImport}
           className="hidden"
         />
       </div>
