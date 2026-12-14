@@ -43,6 +43,7 @@ interface SubtitleEditorPaneProps {
   onUpdateProject: (updater: (prev: VideoProject) => VideoProject) => void;
   onToggleSinglish: () => void;
   onTranscribeFile: (file: File) => void;
+  onCancelTranscribe: () => void;
   onImportSrtFile: (file: File) => void;
   onImportJsonFile: (file: File) => void;
 }
@@ -64,6 +65,7 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
   onUpdateProject,
   onToggleSinglish,
   onTranscribeFile,
+  onCancelTranscribe,
   onImportSrtFile,
   onImportJsonFile,
 }) => {
@@ -180,6 +182,37 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
       }));
     },
     [onUpdateProject]
+  );
+
+  const shiftSelectedTimings = useCallback(
+    (deltaSec: number) => {
+      const targetIds =
+        selectedLineIds.length > 0
+          ? new Set(selectedLineIds)
+          : new Set(project.lines.map((l) => l.id));
+
+      onUpdateProject((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) => {
+          if (!targetIds.has(l.id)) return l;
+          const nextStart = Math.max(0, Number((l.startSec + deltaSec).toFixed(2)));
+          const dur = Math.max(0.15, l.endSec - l.startSec);
+          const nextEnd = Number((nextStart + dur).toFixed(2));
+          const actualDelta = nextStart - l.startSec;
+          return {
+            ...l,
+            startSec: nextStart,
+            endSec: nextEnd,
+            words: l.words.map((w) => ({
+              ...w,
+              startSec: Math.max(0, Number((w.startSec + actualDelta).toFixed(3))),
+              endSec: Math.max(0.05, Number((w.endSec + actualDelta).toFixed(3))),
+            })),
+          };
+        }),
+      }));
+    },
+    [selectedLineIds, project.lines, onUpdateProject]
   );
 
   const toggleWordKeyStar = useCallback(
@@ -358,24 +391,51 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
         </div>
       </div>
 
-      {/* Bulk Select All Bar */}
+      {/* Bulk Select All + Quick Timing Sync Nudge Bar */}
       {totalLines > 0 && (
-        <div className="flex items-center justify-between border-b border-[#2a2a3e] bg-[#14141e] px-3 py-2">
-          <button
-            type="button"
-            onClick={allSelected ? onClearSelection : onSelectAllLines}
-            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-              allSelected
-                ? 'bg-[#6c5ce7] text-white'
-                : 'bg-[#24243a] text-[#c7c0ff] hover:bg-[#2f2f4d] hover:text-white'
-            }`}
-          >
-            {allSelected ? <CheckSquare size={14} /> : <Square size={14} />}
-            <span>{allSelected ? 'Deselect All' : 'Select All'}</span>
-          </button>
-          <span className="text-[11px] text-[#a0a0b8]">
-            {selectedCount} / {totalLines} selected
-          </span>
+        <div className="space-y-1.5 border-b border-[#2a2a3e] bg-[#14141e] px-3 py-2">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={allSelected ? onClearSelection : onSelectAllLines}
+              className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                allSelected
+                  ? 'bg-[#6c5ce7] text-white'
+                  : 'bg-[#24243a] text-[#c7c0ff] hover:bg-[#2f2f4d] hover:text-white'
+              }`}
+            >
+              {allSelected ? <CheckSquare size={14} /> : <Square size={14} />}
+              <span>{allSelected ? 'Deselect All' : 'Select All'}</span>
+            </button>
+            <span className="text-[11px] text-[#a0a0b8]">
+              {selectedCount} / {totalLines} selected
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-1 text-[10px]">
+            <span className="flex items-center gap-1 text-[#8e8ea8]">
+              <Clock size={10} />
+              Sync {selectedCount > 0 ? `(${selectedCount})` : '(All)'}:
+            </span>
+            <div className="flex items-center gap-1">
+              {[
+                { delta: -0.25, label: '-0.25s' },
+                { delta: -0.1, label: '-0.1s' },
+                { delta: 0.1, label: '+0.1s' },
+                { delta: 0.25, label: '+0.25s' },
+              ].map((btn) => (
+                <button
+                  key={btn.label}
+                  type="button"
+                  onClick={() => shiftSelectedTimings(btn.delta)}
+                  title={`Shift ${selectedCount > 0 ? 'selected' : 'all'} captions by ${btn.label}`}
+                  className="rounded bg-[#24243a] px-1.5 py-0.5 font-mono text-[10px] text-[#c7c0ff] hover:bg-[#6c5ce7] hover:text-white"
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -384,7 +444,16 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
         {isTranscribing && (
           <div className="mb-2 flex items-center gap-2 rounded-md border border-[#6c5ce7]/40 bg-[#6c5ce7]/15 px-2.5 py-2 text-xs text-[#d6d1ff]">
             <Loader2 size={14} className="flex-shrink-0 animate-spin" />
-            <span>{transcribeStatus || 'Generating Sinhala subtitles…'}</span>
+            <span className="flex-1">
+              {transcribeStatus || 'Generating Sinhala subtitles…'}
+            </span>
+            <button
+              type="button"
+              onClick={onCancelTranscribe}
+              className="flex-shrink-0 rounded bg-[#24243a] px-1.5 py-0.5 text-[10px] font-medium text-red-300 hover:bg-red-500/20"
+            >
+              Cancel
+            </button>
           </div>
         )}
         {!isTranscribing && transcribeError && (

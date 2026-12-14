@@ -1,4 +1,5 @@
 import type { WordToken } from '@/types/caption';
+import { segmentSinhalaGraphemes } from '@/lib/sinhalaTextUtils';
 
 // ─── Singlish → Sinhala Phonetic Transliteration ─────────────────
 // Handles independent vowels, vowel signs (පිල්ලම්), conjuncts &
@@ -229,9 +230,10 @@ export function singlishToSinhala(input: string, enabled: boolean): string {
 }
 
 /**
- * Split text into whole words and assign proportional timestamps.
+ * Split text into whole words and assign grapheme-weighted timestamps.
  * Never splits a Sinhala word character-by-character so vowel signs (පිල්ලම්)
- * and conjuncts (බැඳි අකුරු) stay intact.
+ * and conjuncts (බැඳි අකුරු) stay intact, and longer Sinhala words receive
+ * proportionally more speaking duration than short particles.
  */
 export function textToWordTokens(
   lineId: string,
@@ -245,12 +247,25 @@ export function textToWordTokens(
   if (rawWords.length === 0) return [];
 
   const safeDuration = Math.max(endSec - startSec, 0.1);
-  const wordDuration = safeDuration / rawWords.length;
+  // Weight each word by its Sinhala grapheme cluster length (+1 base floor for word onset/pause)
+  const weights = rawWords.map((word) => {
+    const clean = word.replace(/[^\p{L}\p{N}\u0D80-\u0DFF]/gu, '');
+    const graphemeCount = segmentSinhalaGraphemes(clean).length;
+    return Math.max(1.8, graphemeCount + 1);
+  });
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
 
-  return rawWords.map((word, idx) => ({
-    id: `${lineId}-w${idx}`,
-    text: word,
-    startSec: Number((startSec + idx * wordDuration).toFixed(3)),
-    endSec: Number((startSec + (idx + 1) * wordDuration).toFixed(3)),
-  }));
+  let cursor = startSec;
+  return rawWords.map((word, idx) => {
+    const wordDur = (weights[idx] / totalWeight) * safeDuration;
+    const wordStart = cursor;
+    const wordEnd = idx === rawWords.length - 1 ? startSec + safeDuration : cursor + wordDur;
+    cursor = wordEnd;
+    return {
+      id: `${lineId}-w${idx}`,
+      text: word,
+      startSec: Number(wordStart.toFixed(3)),
+      endSec: Number(Math.max(wordEnd, wordStart + 0.04).toFixed(3)),
+    };
+  });
 }

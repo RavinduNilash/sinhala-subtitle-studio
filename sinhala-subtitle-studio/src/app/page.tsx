@@ -8,7 +8,7 @@ import type {
   VideoProject,
 } from '@/types/caption';
 import { SAMPLE_PROJECT } from '@/data/sampleProject';
-import { extractAudioForTranscription } from '@/lib/audioExtractor';
+import { extractChunkedAudioForTranscription } from '@/lib/audioExtractor';
 import {
   regroupCaptionLines,
   type CaptionSplitLevel,
@@ -51,8 +51,17 @@ export default function HomePage() {
   const videoUrlRef = useRef<string>('');
   const cleanedAudioUrlRef = useRef<string>('');
   const activeTranscribeIdRef = useRef<number>(0);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
   const splitLevelRef = useRef<CaptionSplitLevel>(splitLevel);
   splitLevelRef.current = splitLevel;
+
+  const handleCancelTranscribe = useCallback(() => {
+    activeTranscribeIdRef.current += 1;
+    transcribeAbortRef.current?.abort();
+    transcribeAbortRef.current = null;
+    setIsTranscribing(false);
+    setTranscribeStatus('Caption generation cancelled.');
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -138,67 +147,169 @@ export default function HomePage() {
 
   const transcribeMediaFile = useCallback(
     async (file: File, durationSec?: number, replaceExisting = true) => {
+      transcribeAbortRef.current?.abort();
+      const abortController = new AbortController();
+      transcribeAbortRef.current = abortController;
+
       const requestId = ++activeTranscribeIdRef.current;
       setIsTranscribing(true);
       setTranscribeError(null);
-      setTranscribeStatus('Extracting audio track…');
+      setTranscribeStatus('Analyzing audio & splitting at silence pauses…');
+
+      const fmtMMSS = (sec: number) => {
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        return `${m}:${String(s).padStart(2, '0')}`;
+      };
 
       try {
-        const audioFile = await extractAudioForTranscription(file);
+        const { totalDurationSec, chunks } =
+          await extractChunkedAudioForTranscription(file, 22);
         if (requestId !== activeTranscribeIdRef.current) return;
 
-        setTranscribeStatus('Generating Sinhala subtitles with Gemini…');
-        const formData = new FormData();
-        formData.append('file', audioFile);
-        formData.append('maxWordsPerLine', String(splitLevelRef.current));
-        if (durationSec && Number.isFinite(durationSec) && durationSec > 0) {
-          formData.append('durationSec', String(durationSec));
-        }
-
-        const res = await fetch('/api/transcribe', {
-          method: 'POST',
-          body: formData,
-        });
-
-        const data = (await res.json()) as TranscribeApiResponse;
-        if (requestId !== activeTranscribeIdRef.current) return;
-
-        if (!res.ok || data.error) {
-          setTranscribeError(
-            data.error || `Transcription failed (HTTP ${res.status})`
-          );
+        const speechChunks = chunks.filter((c) => c.hasSpeech);
+        if (speechChunks.length === 0) {
+          setTranscribeError('No spoken speech was detected in this audio.');
           setTranscribeStatus(null);
           return;
         }
 
-        const newLines = data.lines ?? [];
-        if (newLines.length > 0) {
-          setProject((prev) => ({
-            ...prev,
-            lines: replaceExisting ? newLines : [...prev.lines, ...newLines],
-          }));
-          // Select all generated lines so the user can style the whole video immediately
-          setSelectedLineIds(newLines.map((l) => l.id));
+        const accumulatedLines: CaptionLine[] = [];
+        let lastModel: string | undefined;
+        let lastWarning: string | undefined;
+
+        for (let idx = 0; idx < speechChunks.length; idx++) {
+          if (requestId !== activeTranscribeIdRef.current) return;
+          if (idx > 0) {
+            await new Promise((r) => setTimeout(r, 350));
+            if (requestId !== activeTranscribeIdRef.current) return;
+          }
+          const chunk = speechChunks[idx];
+          const chunkDur =
+            chunk.durationSec > 0
+              ? chunk.durationSec
+              : (durationSec ?? totalDurationSec);
+
+          const rangeLabel =
+            speechChunks.length > 1
+              ? `part ${idx + 1} / ${speechChunks.length} (${fmtMMSS(chunk.offsetSec)}–${fmtMMSS(chunk.offsetSec + chunkDur)})`
+              : 'audio';
+          setTranscribeStatus(`Generating synced Sinhala captions (${rangeLabel})…`);
+
+          const formData = new FormData();
+          formData.append('file', chunk.file);
+          formData.append('maxWordsPerLine', String(splitLevelRef.current));
+          formData.append('chunkOffsetSec', String(Number(chunk.offsetSec.toFixed(3))));
+          if (chunkDur && Number.isFinite(chunkDur) && chunkDur > 0) {
+            formData.append('durationSec', String(Number(chunkDur.toFixed(3))));
+          }
+          if (chunk.speechRegions.length > 0) {
+            formData.append('speechRegions', JSON.stringify(chunk.speechRegions));
+          }
+
+          // Per-chunk client timeout (65s) so the UI can never hang forever
+          const chunkTimeout = window.setTimeout(
+            () => abortController.abort(),
+            65_000
+          );
+          let res: Response;
+          try {
+            res = await fetch('/api/transcribe', {
+              method: 'POST',
+              body: formData,
+              signal: abortController.signal,
+            });
+          } finally {
+            window.clearTimeout(chunkTimeout);
+          }
+
+          let data: TranscribeApiResponse;
+          try {
+            data = (await res.json()) as TranscribeApiResponse;
+          } catch {
+            throw new Error(
+              `Server returned an invalid response (HTTP ${res.status}).`
+            );
+          }
+          if (requestId !== activeTranscribeIdRef.current) return;
+
+          if (!res.ok || data.error) {
+            setTranscribeError(
+              data.error || `Transcription failed (HTTP ${res.status})`
+            );
+            setTranscribeStatus(null);
+            return;
+          }
+
+          if (data.model) lastModel = data.model;
+          if (data.warning && speechChunks.length === 1) {
+            lastWarning = data.warning;
+          }
+
+          const partLines = data.lines ?? [];
+          for (const line of partLines) {
+            // Prevent any cross-chunk boundary overlap
+            const prev = accumulatedLines[accumulatedLines.length - 1];
+            if (prev && line.startSec < prev.endSec) {
+              const clampedStart = prev.endSec;
+              const shiftedEnd = Math.max(clampedStart + 0.15, line.endSec);
+              accumulatedLines.push({
+                ...line,
+                startSec: Number(clampedStart.toFixed(2)),
+                endSec: Number(shiftedEnd.toFixed(2)),
+              });
+            } else {
+              accumulatedLines.push(line);
+            }
+          }
+
+          // Show completed chunks progressively as they arrive!
+          if (accumulatedLines.length > 0) {
+            const snapshot = [...accumulatedLines];
+            setProject((prev) => ({
+              ...prev,
+              id:
+                prev.id === 'sample-promo-reel'
+                  ? `project-${Date.now()}`
+                  : prev.id,
+              lines: replaceExisting ? snapshot : [...prev.lines, ...partLines],
+            }));
+            setSelectedLineIds(snapshot.map((l) => l.id));
+          }
         }
 
-        if (data.warning) {
-          setTranscribeError(data.warning);
+        if (lastWarning) {
+          setTranscribeError(lastWarning);
+          setTranscribeStatus(null);
+        } else if (accumulatedLines.length === 0) {
+          setTranscribeError('No spoken speech was detected in this video.');
           setTranscribeStatus(null);
         } else {
+          const chunkSuffix =
+            speechChunks.length > 1
+              ? ` across ${speechChunks.length} synced segments`
+              : '';
           setTranscribeStatus(
-            `Generated ${newLines.length} Sinhala subtitle lines${data.model ? ` (${data.model})` : ''}`
+            `Generated ${accumulatedLines.length} synced Sinhala lines${chunkSuffix}${lastModel ? ` (${lastModel})` : ''}`
           );
         }
       } catch (err) {
         if (requestId !== activeTranscribeIdRef.current) return;
-        const msg =
-          err instanceof Error ? err.message : 'Transcription request failed.';
+        const isAbort =
+          err instanceof Error &&
+          (err.name === 'AbortError' || err.name === 'TimeoutError');
+        const msg = isAbort
+          ? 'Transcription timed out — please try again (Gemini API was slow to respond).'
+          : err instanceof Error
+            ? err.message
+            : 'Transcription request failed.';
         console.error('Transcription failed:', err);
         setTranscribeError(msg);
         setTranscribeStatus(null);
       } finally {
         if (requestId === activeTranscribeIdRef.current) {
           setIsTranscribing(false);
+          transcribeAbortRef.current = null;
         }
       }
     },
@@ -209,6 +320,8 @@ export default function HomePage() {
     (file: File) => {
       // Cancel any in-flight AI transcription from a previous file
       activeTranscribeIdRef.current += 1;
+      transcribeAbortRef.current?.abort();
+      transcribeAbortRef.current = null;
       setIsTranscribing(false);
       setTranscribeError(null);
 
@@ -407,6 +520,7 @@ export default function HomePage() {
             onTranscribeFile={(file) =>
               void transcribeMediaFile(file, project.durationSec, true)
             }
+            onCancelTranscribe={handleCancelTranscribe}
             onImportSrtFile={handleImportSrtFile}
             onImportJsonFile={handleImportJsonFile}
           />
