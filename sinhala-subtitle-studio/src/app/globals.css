@@ -105,3 +105,22 @@ input[type='number']::-webkit-inner-spin-button,
 input[type='number']::-webkit-outer-spin-button {
   opacity: 0.5;
 }
+
+/* ─── Bilingual Subtitle Token Guards (Intact Sinhala Rendering) ─── */
+.subtitle-token-si {
+  line-height: 1.4;
+  letter-spacing: 0 !important; /* Never track out Sinhala glyphs */
+  text-transform: none !important; /* Never apply uppercase transforms */
+  padding-top: 0.25em; /* Protect top vowel signs (ispilla/kombuwa) */
+  padding-bottom: 0.2em; /* Protect bottom signs (papilla) */
+  display: inline-block;
+  white-space: nowrap; /* Keep word intact inside animated boxes */
+}
+
+.subtitle-token-en {
+  font-family: 'Montserrat', 'Poppins', sans-serif;
+  line-height: 1.15;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  display: inline-block;
+}

@@ -22,16 +22,27 @@ import {
   Plus,
   Loader2,
   UserCheck,
+  Rows3,
+  Columns3,
+  Strikethrough,
+  ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   ANIMATION_PRESETS,
+  BILINGUAL_ANIMATION_STYLES,
+  BLOCK_THEMES,
   SINHALA_FONTS,
+  type AnimationStyleId,
+  type BlockThemeId,
   type CaptionLine,
   type CaptionStyleConfig,
   type CaptionTextAlign,
   type SinhalaFontFamily,
   type VideoProject,
+  type WordLayoutMode,
 } from '@/types/caption';
+import { containsSinhala } from '@/lib/sinhalaTextUtils';
 import type {
   CaptionStylePreset,
   SavedCustomLook,
@@ -137,6 +148,7 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
         ...style,
         stylePresetId: undefined,
         stylePreset: undefined,
+        bilingualAnimation: undefined,
       });
     },
     [selectedLineIds.length, updateSelectedLines]
@@ -145,9 +157,55 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   const applyCaptionStylePreset = useCallback(
     (preset: CaptionStylePreset) => {
       if (selectedLineIds.length === 0) return;
-      updateSelectedLines(presetToLineUpdates(preset));
+      updateSelectedLines({
+        ...presetToLineUpdates(preset),
+        bilingualAnimation: undefined,
+      });
     },
     [selectedLineIds.length, updateSelectedLines]
+  );
+
+  const applyBilingualAnimationStyle = useCallback(
+    (styleId: AnimationStyleId) => {
+      if (selectedLineIds.length === 0) return;
+      const spec = BILINGUAL_ANIMATION_STYLES.find((s) => s.id === styleId);
+      if (!spec) return;
+      updateSelectedLines({
+        bilingualAnimation: styleId,
+        stylePresetId: undefined,
+        stylePreset: undefined,
+        wordLayout: primaryLine?.wordLayout ?? spec.defaultLayout,
+        blockTheme: primaryLine?.blockTheme ?? spec.defaultTheme,
+        tiltAngle: spec.defaultTiltDeg,
+        sinhalaGuard: primaryLine?.sinhalaGuard ?? true,
+        timingMode:
+          styleId === 'horizontal_wipe_bar' || styleId === 'speech_bubble'
+            ? 'line'
+            : 'word',
+        lineSpacing: Math.max(1.38, primaryLine?.lineSpacing ?? 1.4),
+        yOffsetPercent: primaryLine?.yOffsetPercent ?? 26,
+      });
+    },
+    [selectedLineIds.length, primaryLine, updateSelectedLines]
+  );
+
+  const togglePrimaryWordStrikethrough = useCallback(
+    (wordId: string) => {
+      if (!primaryLine) return;
+      onUpdateProject((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) => {
+          if (l.id !== primaryLine.id) return l;
+          return {
+            ...l,
+            words: l.words.map((w) =>
+              w.id === wordId ? { ...w, strikethrough: !w.strikethrough } : w
+            ),
+          };
+        }),
+      }));
+    },
+    [primaryLine, onUpdateProject]
   );
 
   const handleSaveCurrentLook = useCallback(
@@ -216,6 +274,14 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
       preset: primaryLine.preset,
       stylePresetId: primaryLine.stylePresetId,
       stylePreset: primaryLine.stylePreset,
+      bilingualAnimation: primaryLine.bilingualAnimation,
+      wordLayout: primaryLine.wordLayout ?? 'horizontal',
+      blockTheme: primaryLine.blockTheme,
+      tiltAngle: primaryLine.tiltAngle,
+      sinhalaGuard: primaryLine.sinhalaGuard ?? true,
+      strikethroughEnabled: primaryLine.strikethroughEnabled,
+      calloutDirection: primaryLine.calloutDirection,
+      lowerThirdBanner: primaryLine.lowerThirdBanner,
       timingMode: primaryLine.timingMode,
       fontFamily: primaryLine.fontFamily,
       fontSize: primaryLine.fontSize,
@@ -308,6 +374,23 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   const bgColor = primaryLine?.backgroundColor ?? '#000000';
   const shadowEnabled = primaryLine?.shadowEnabled ?? true;
   const textAlign = primaryLine?.textAlign ?? 'center';
+  const wordLayout: WordLayoutMode = primaryLine?.wordLayout ?? 'horizontal';
+  const bilingualAnimation = primaryLine?.bilingualAnimation;
+  const blockTheme: BlockThemeId = primaryLine?.blockTheme ?? 'kinetic_orange';
+  const tiltAngle =
+    primaryLine?.tiltAngle ??
+    (bilingualAnimation === 'slanted_block_stack'
+      ? -2
+      : bilingualAnimation === 'alternating_kinetic_stack'
+        ? -1.5
+        : 0);
+  const sinhalaGuard = primaryLine?.sinhalaGuard ?? true;
+  const strikethroughEnabled = primaryLine?.strikethroughEnabled ?? false;
+  const calloutDirection = primaryLine?.calloutDirection ?? 'bottom';
+  const lowerThirdBanner = primaryLine?.lowerThirdBanner ?? false;
+  const lineHasSinhala = Boolean(
+    primaryLine?.words.some((w) => containsSinhala(w.text))
+  );
   const wordSpacing = primaryLine?.wordSpacing ?? 0.35;
   const letterSpacing = primaryLine?.letterSpacing ?? 0;
   const lineSpacing = primaryLine?.lineSpacing ?? 1.25;
@@ -394,6 +477,331 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
       <div className="flex-1 overflow-y-auto px-4 py-3">
         {primaryLine ? (
           <div className="space-y-5">
+            {/* Word Popup Direction: Horizontal vs Vertical */}
+            <div className="space-y-2 rounded-lg border border-[#6c5ce7]/40 bg-[#141422] p-2.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  {wordLayout === 'vertical' ? (
+                    <Rows3 size={13} className="text-[#8b7ef8]" />
+                  ) : (
+                    <Columns3 size={13} className="text-[#8b7ef8]" />
+                  )}
+                  Word Popup Flow
+                </span>
+                <span className="rounded bg-[#6c5ce7]/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#c7c0ff]">
+                  {wordLayout}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 rounded-md bg-[#0f0f14] p-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSelectedLines({ wordLayout: 'horizontal' })
+                  }
+                  className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-[11px] font-medium transition-colors ${
+                    wordLayout === 'horizontal'
+                      ? 'bg-[#6c5ce7] text-white'
+                      : 'text-[#a0a0b8] hover:text-white'
+                  }`}
+                >
+                  <Columns3 size={12} />
+                  Horizontal
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSelectedLines({ wordLayout: 'vertical' })
+                  }
+                  className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-[11px] font-medium transition-colors ${
+                    wordLayout === 'vertical'
+                      ? 'bg-[#6c5ce7] text-white'
+                      : 'text-[#a0a0b8] hover:text-white'
+                  }`}
+                >
+                  <Rows3 size={12} />
+                  Vertical Stack
+                </button>
+              </div>
+              <p className="text-[10px] leading-relaxed text-[#9a9ab5]">
+                Choose whether words in a single caption line pop in side-by-side horizontally or stacked vertically.
+              </p>
+            </div>
+
+            {/* Bilingual (Sinhala + English) 6-Style Animation System */}
+            <div className="space-y-3 rounded-lg border border-[#ff4d00]/40 bg-[#14141e] p-2.5">
+              <div className="flex items-center justify-between">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-[#ffd8c7]">
+                  <SlidersHorizontal size={12} className="text-[#ff6b2b]" />
+                  Bilingual Kinetic Styles (6)
+                </label>
+                {bilingualAnimation && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSelectedLines({ bilingualAnimation: undefined })
+                    }
+                    className="text-[10px] text-[#a0a0b8] hover:text-white hover:underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {/* Preset Selector Dropdown (only the 6 active spec styles) */}
+              <select
+                value={bilingualAnimation ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value as AnimationStyleId | '';
+                  if (!val) {
+                    updateSelectedLines({ bilingualAnimation: undefined });
+                  } else {
+                    applyBilingualAnimationStyle(val);
+                  }
+                }}
+                className="w-full rounded-md border border-[#2a2a3e] bg-[#0f0f14] px-2.5 py-1.5 text-xs text-white focus:border-[#ff4d00] focus:outline-none"
+              >
+                <option value="">— Select Bilingual Animation Style —</option>
+                {BILINGUAL_ANIMATION_STYLES.map((style) => (
+                  <option key={style.id} value={style.id}>
+                    [{style.badge}] {style.label}
+                  </option>
+                ))}
+              </select>
+
+              {/* Quick 6-Style Cards */}
+              <div className="grid grid-cols-2 gap-1.5">
+                {BILINGUAL_ANIMATION_STYLES.map((style) => {
+                  const isActiveStyle = bilingualAnimation === style.id;
+                  return (
+                    <button
+                      key={style.id}
+                      type="button"
+                      onClick={() => applyBilingualAnimationStyle(style.id)}
+                      title={style.description}
+                      className={`flex items-center justify-between gap-1 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                        isActiveStyle
+                          ? 'border-[#ff4d00] bg-[#ff4d00]/20 text-white ring-1 ring-[#ff4d00]/70'
+                          : 'border-[#2a2a3e] bg-[#0f0f14] text-[#c0c0d8] hover:border-[#ff4d00]/60 hover:bg-[#1e1e2e] hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">{style.shortLabel}</span>
+                      <span
+                        className={`flex-shrink-0 rounded px-1 py-0.5 text-[8px] font-bold uppercase ${
+                          style.badge === 'V2'
+                            ? 'bg-[#ff4d00]/25 text-[#ffb494]'
+                            : 'bg-[#6c5ce7]/25 text-[#c7c0ff]'
+                        }`}
+                      >
+                        {style.badge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Bilingual Style Fine Controls */}
+              {bilingualAnimation && (
+                <div className="space-y-2.5 border-t border-[#2a2a3e] pt-2.5">
+                  {/* Word vs Line Timing */}
+                  <div className="grid grid-cols-2 gap-1 rounded-md bg-[#0f0f14] p-0.5">
+                    {(['word', 'line'] as TimingMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => updateSelectedLines({ timingMode: mode })}
+                        className={`rounded py-1 text-[10px] font-medium transition-colors ${
+                          activeTimingMode === mode
+                            ? 'bg-[#ff4d00] text-white'
+                            : 'text-[#a0a0b8] hover:text-white'
+                        }`}
+                      >
+                        {mode === 'word' ? 'Word Pop Timing' : 'Line Stagger'}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Block Theme Switcher */}
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[11px] text-[#a0a0b8]">
+                      <span>Block / Pill Palette</span>
+                      <span className="text-[10px] text-white">
+                        {BLOCK_THEMES.find((t) => t.id === blockTheme)?.label}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {BLOCK_THEMES.map((theme) => {
+                        const selected = blockTheme === theme.id;
+                        return (
+                          <button
+                            key={theme.id}
+                            type="button"
+                            onClick={() =>
+                              updateSelectedLines({ blockTheme: theme.id })
+                            }
+                            title={`${theme.label} (${theme.group})`}
+                            className={`flex h-7 items-center justify-center rounded-md border p-0.5 transition-all ${
+                              selected
+                                ? 'border-white ring-1 ring-[#ff4d00]'
+                                : 'border-[#2a2a3e] hover:border-[#8b7ef8]'
+                            }`}
+                          >
+                            <span
+                              className="h-full w-1/2 rounded-l-sm"
+                              style={{ backgroundColor: theme.primaryBg }}
+                            />
+                            <span
+                              className="h-full w-1/2 rounded-r-sm"
+                              style={{ backgroundColor: theme.secondaryBg }}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Tilt Angle Slider (-4deg to +4deg) for slanted / kinetic stacks */}
+                  {(bilingualAnimation === 'slanted_block_stack' ||
+                    bilingualAnimation === 'alternating_kinetic_stack') && (
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] text-[#a0a0b8]">
+                        <span>Tilt Angle</span>
+                        <span className="font-mono text-white">
+                          {tiltAngle > 0 ? `+${tiltAngle}` : tiltAngle}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-4}
+                        max={4}
+                        step={0.5}
+                        value={tiltAngle}
+                        onChange={(e) =>
+                          updateSelectedLines({
+                            tiltAngle: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#ff4d00]"
+                      />
+                    </div>
+                  )}
+
+                  {/* Lower-Third Banner Variant toggle for alternating_kinetic_stack */}
+                  {bilingualAnimation === 'alternating_kinetic_stack' && (
+                    <label className="flex cursor-pointer items-center justify-between rounded-md bg-[#0f0f14] px-2 py-1.5 text-[11px] text-[#d0d0e4]">
+                      <span>Lower-Third Accent Banner</span>
+                      <input
+                        type="checkbox"
+                        checked={lowerThirdBanner}
+                        onChange={(e) =>
+                          updateSelectedLines({
+                            lowerThirdBanner: e.target.checked,
+                          })
+                        }
+                        className="h-3.5 w-3.5 accent-[#ff4d00]"
+                      />
+                    </label>
+                  )}
+
+                  {/* Callout Pointer Direction for speech_bubble */}
+                  {bilingualAnimation === 'speech_bubble' && (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#a0a0b8]">
+                      <span>Bubble Pointer</span>
+                      <div className="grid grid-cols-2 gap-1 rounded bg-[#0f0f14] p-0.5">
+                        {(['top', 'bottom'] as const).map((dir) => (
+                          <button
+                            key={dir}
+                            type="button"
+                            onClick={() =>
+                              updateSelectedLines({ calloutDirection: dir })
+                            }
+                            className={`rounded px-2 py-0.5 text-[10px] capitalize ${
+                              calloutDirection === dir
+                                ? 'bg-[#ff4d00] text-white'
+                                : 'text-[#a0a0b8] hover:text-white'
+                            }`}
+                          >
+                            {dir}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Strikethrough Cancel Toggle + Word Picker */}
+                  {bilingualAnimation === 'strikethrough_cancel' && (
+                    <div className="space-y-1.5 rounded-md bg-[#0f0f14] p-2">
+                      <label className="flex cursor-pointer items-center justify-between text-[11px] text-[#d0d0e4]">
+                        <span className="flex items-center gap-1">
+                          <Strikethrough size={12} className="text-[#e51e2b]" />
+                          Strike All Words in Line
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={strikethroughEnabled}
+                          onChange={(e) =>
+                            updateSelectedLines({
+                              strikethroughEnabled: e.target.checked,
+                            })
+                          }
+                          className="h-3.5 w-3.5 accent-[#e51e2b]"
+                        />
+                      </label>
+                      {primaryLine.words.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {primaryLine.words.map((w) => (
+                            <button
+                              key={w.id}
+                              type="button"
+                              onClick={() =>
+                                togglePrimaryWordStrikethrough(w.id)
+                              }
+                              style={{ fontFamily: primaryLine.fontFamily }}
+                              className={`rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                                w.strikethrough
+                                  ? 'bg-[#e51e2b]/25 text-red-200 line-through ring-1 ring-[#e51e2b]'
+                                  : 'bg-[#1b1b29] text-[#a0a0b8] hover:text-white'
+                              }`}
+                            >
+                              {w.text}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Language / Sinhala Unicode Guard Toggle */}
+              <div className="flex items-center justify-between gap-2 border-t border-[#2a2a3e] pt-2">
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[#d0d0e4]">
+                  <ShieldCheck
+                    size={13}
+                    className={
+                      sinhalaGuard ? 'text-emerald-400' : 'text-[#5c5c7a]'
+                    }
+                  />
+                  <span>Sinhala Font Guard</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  {lineHasSinhala && (
+                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+                      සිංහල Detected
+                    </span>
+                  )}
+                  <input
+                    type="checkbox"
+                    checked={sinhalaGuard}
+                    onChange={(e) =>
+                      updateSelectedLines({ sinhalaGuard: e.target.checked })
+                    }
+                    title="Auto-detect Sinhala Unicode (U+0D80-0DFF) to enforce zero letter-spacing, no uppercase, and generous pilla padding"
+                    className="h-3.5 w-3.5 accent-emerald-500"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Capify-inspired Sinhala-Safe Style Presets Gallery (32 presets + Saved Looks) */}
             <CaptionStyleGallery
               activePresetId={primaryLine.stylePresetId}
@@ -577,11 +985,14 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                         preset: p.id,
                         stylePresetId: undefined,
                         stylePreset: undefined,
+                        bilingualAnimation: undefined,
                       })
                     }
                     title={p.description}
                     className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
-                      !primaryLine.stylePresetId && primaryLine.preset === p.id
+                      !primaryLine.stylePresetId &&
+                      !primaryLine.bilingualAnimation &&
+                      primaryLine.preset === p.id
                         ? 'bg-[#6c5ce7] text-white'
                         : 'bg-[#24243a] text-[#a0a0b8] hover:text-white'
                     }`}

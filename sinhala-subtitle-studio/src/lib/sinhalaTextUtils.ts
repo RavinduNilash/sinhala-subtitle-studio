@@ -57,6 +57,50 @@ export function sliceSinhalaGraphemes(text: string, count: number): string {
 }
 
 /**
+ * Returns true if the text contains any Sinhala Unicode character (U+0D80–U+0DFF).
+ */
+export function containsSinhala(text: string): boolean {
+  return SINHALA_CHAR_RE.test(text);
+}
+
+/**
+ * Classifies a token for the Bilingual Animation System ('si' | 'en' | 'num').
+ */
+export function detectTokenScript(text: string): 'si' | 'en' | 'num' {
+  if (SINHALA_CHAR_RE.test(text)) return 'si';
+  const stripped = text.replace(/[\s+\-().,/:]/g, '');
+  if (stripped.length > 0 && /^[0-9]+$/.test(stripped)) return 'num';
+  return 'en';
+}
+
+/**
+ * Font-aware vertical padding headroom (top/bottom em ratios) tuned for all 8 bundled
+ * local Sinhala fonts so upper vowel signs (ispilla, kombuwa) and lower marks (papilla)
+ * never clip against tilted or boxed containers.
+ */
+export function getSinhalaFontBoxMetrics(fontFamily: string): {
+  lineHeight: number;
+  padTopEm: number;
+  padBottomEm: number;
+} {
+  switch (fontFamily) {
+    case 'Abhaya Libre':
+    case 'Noto Serif Sinhala':
+      return { lineHeight: 1.42, padTopEm: 0.28, padBottomEm: 0.22 };
+    case 'Gemunu Libre':
+    case 'Stick No Bills':
+      return { lineHeight: 1.38, padTopEm: 0.26, padBottomEm: 0.22 };
+    case 'Maname':
+    case 'BhuTuka Expanded One':
+      return { lineHeight: 1.45, padTopEm: 0.3, padBottomEm: 0.24 };
+    case 'Yaldevi':
+    case 'Noto Sans Sinhala':
+    default:
+      return { lineHeight: 1.4, padTopEm: 0.25, padBottomEm: 0.2 };
+  }
+}
+
+/**
  * Mandatory Sinhala Typography Invariant #2:
  * Detect whether a word is Sinhala, English/Latin, or code-switched mixed.
  */

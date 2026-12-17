@@ -188,6 +188,8 @@ export function drawStyledCaptionLine(
   const shadowEnabled = line.shadowEnabled ?? true;
   const wordSpacingEm = line.wordSpacing ?? 0.35;
   const align = line.textAlign ?? 'center';
+  const wordLayout = line.wordLayout ?? 'horizontal';
+  const sinhalaGuard = line.sinhalaGuard ?? true;
 
   const isLineBox = hasLineContainerBox(preset);
   const isSliding = Boolean(motion.slidingBox);
@@ -246,12 +248,17 @@ export function drawStyledCaptionLine(
       ? Math.round(baseFontSize * typography.keyWordScale)
       : baseFontSize;
 
+    const effectiveWordLetterSpacing =
+      sinhalaGuard && /[\u0D80-\u0DFF]/.test(state.displayText)
+        ? 0
+        : letterSpacingPx;
+
     const { runs, textWidth } = measureWordRuns(
       ctx,
       state.displayText,
       wordFontSize,
       preset,
-      letterSpacingPx
+      effectiveWordLetterSpacing
     );
 
     const padX =
@@ -287,23 +294,29 @@ export function drawStyledCaptionLine(
     return;
   }
 
-  // Wrap measured words into rows
+  // Wrap measured words into rows (Vertical layout stacks 1 word per row)
   const rows: MeasuredStyledWord[][] = [];
-  let currentRow: MeasuredStyledWord[] = [];
-  let currentRowW = 0;
-
-  for (const item of measuredWords) {
-    const added = currentRow.length === 0 ? item.boxWidth : wordGap + item.boxWidth;
-    if (currentRow.length > 0 && currentRowW + added > maxContentWidth) {
-      rows.push(currentRow);
-      currentRow = [item];
-      currentRowW = item.boxWidth;
-    } else {
-      currentRow.push(item);
-      currentRowW += added;
+  if (wordLayout === 'vertical') {
+    for (const item of measuredWords) {
+      rows.push([item]);
     }
+  } else {
+    let currentRow: MeasuredStyledWord[] = [];
+    let currentRowW = 0;
+
+    for (const item of measuredWords) {
+      const added = currentRow.length === 0 ? item.boxWidth : wordGap + item.boxWidth;
+      if (currentRow.length > 0 && currentRowW + added > maxContentWidth) {
+        rows.push(currentRow);
+        currentRow = [item];
+        currentRowW = item.boxWidth;
+      } else {
+        currentRow.push(item);
+        currentRowW += added;
+      }
+    }
+    if (currentRow.length > 0) rows.push(currentRow);
   }
-  if (currentRow.length > 0) rows.push(currentRow);
 
   const rowWidths = rows.map(
     (r) =>

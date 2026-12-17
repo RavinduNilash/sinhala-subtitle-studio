@@ -22,6 +22,7 @@ import HandwrittenPreset from './presets/HandwrittenPreset';
 import MonoBoxPreset from './presets/MonoBoxPreset';
 import EditorialSerifPreset from './presets/EditorialSerifPreset';
 import StyledCaptionPreset from './presets/StyledCaptionPreset';
+import BilingualAnimationPreset from './presets/BilingualAnimationPreset';
 import DepthForegroundLayer from './DepthForegroundLayer';
 import { resolveEffectivePreset } from '@/lib/captionStyleEngine';
 
@@ -52,6 +53,10 @@ function hexToRgba(hex: string, alpha: number): string {
 const PresetRenderer: React.FC<{
   line: CaptionLine;
 }> = ({ line }) => {
+  if (line.bilingualAnimation) {
+    return <BilingualAnimationPreset line={line} />;
+  }
+
   const effectivePreset = resolveEffectivePreset(line);
   if (effectivePreset) {
     return <StyledCaptionPreset line={line} preset={effectivePreset} />;
@@ -67,6 +72,8 @@ const PresetRenderer: React.FC<{
     strokeWidth: line.strokeWidth ?? 2,
     shadowEnabled: line.shadowEnabled ?? true,
     textAlign: line.textAlign ?? 'center',
+    wordLayout: line.wordLayout ?? 'horizontal',
+    sinhalaGuard: line.sinhalaGuard ?? true,
     wordSpacing: line.wordSpacing ?? 0.35,
     letterSpacing: line.letterSpacing ?? 0,
     lineSpacing: line.lineSpacing ?? 1.25,
@@ -120,7 +127,8 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
   );
 
   const hasStyledPreset = Boolean(
-    activeLine && resolveEffectivePreset(activeLine)
+    activeLine &&
+      (activeLine.bilingualAnimation || resolveEffectivePreset(activeLine))
   );
   const bgOpacity =
     activeLine?.preset === 'monoBox' || hasStyledPreset

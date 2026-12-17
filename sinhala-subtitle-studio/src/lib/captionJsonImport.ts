@@ -1,10 +1,15 @@
-import type {
-  AnimationPreset,
-  AspectRatioMode,
-  CaptionLine,
-  CaptionTextAlign,
-  SinhalaFontFamily,
-  WordToken,
+import {
+  BILINGUAL_ANIMATION_STYLES,
+  BLOCK_THEMES,
+  type AnimationPreset,
+  type AnimationStyleId,
+  type AspectRatioMode,
+  type BlockThemeId,
+  type CaptionLine,
+  type CaptionTextAlign,
+  type SinhalaFontFamily,
+  type WordLayoutMode,
+  type WordToken,
 } from '@/types/caption';
 import type { CaptionStylePreset, TimingMode } from '@/types/captionStyles';
 import { getCaptionPresetById } from '@/data/captionPresets';
@@ -46,6 +51,10 @@ const VALID_FONTS = new Set<SinhalaFontFamily>([
 
 const VALID_ASPECTS = new Set<AspectRatioMode>(['9:16', '4:5', '16:9']);
 const VALID_ALIGNS = new Set<CaptionTextAlign>(['left', 'center', 'right']);
+const VALID_BILINGUAL_STYLES = new Set<AnimationStyleId>(
+  BILINGUAL_ANIMATION_STYLES.map((s) => s.id)
+);
+const VALID_BLOCK_THEMES = new Set<BlockThemeId>(BLOCK_THEMES.map((t) => t.id));
 
 function parseTimecodeToSec(value: unknown, isMilliseconds = false): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -189,8 +198,25 @@ function parseWordsArray(
     if (rec.isKeyWord === true || rec.isKeyword === true || rec.keyWord === true) {
       token.isKeyWord = true;
     }
+    if (rec.strikethrough === true) {
+      token.strikethrough = true;
+    }
+    if (typeof rec.bgColor === 'string' && rec.bgColor.trim()) {
+      token.bgColor = rec.bgColor.trim();
+    }
+    if (typeof rec.textColor === 'string' && rec.textColor.trim()) {
+      token.textColor = rec.textColor.trim();
+    }
+    if (typeof rec.tiltAngle === 'number' && Number.isFinite(rec.tiltAngle)) {
+      token.tiltAngle = rec.tiltAngle;
+    }
+    if (rec.calloutDirection === 'top' || rec.calloutDirection === 'bottom') {
+      token.calloutDirection = rec.calloutDirection;
+    }
     if (rec.language === 'si' || rec.language === 'en' || rec.language === 'mixed') {
       token.language = rec.language;
+    } else if (rec.lang === 'si' || rec.lang === 'en') {
+      token.language = rec.lang;
     }
     tokens.push(token);
   });
@@ -275,8 +301,13 @@ export function parseJsonToCaptionLines(jsonText: string): JsonImportResult {
     const { startSec, endSec } = extractStartEndSec(rec, cursorSec);
 
     let words: WordToken[] = [];
-    if (Array.isArray(rec.words) && rec.words.length > 0) {
-      words = parseWordsArray(rec.words, lineId, startSec, endSec);
+    const rawWordsField = Array.isArray(rec.words)
+      ? rec.words
+      : Array.isArray(rec.tokens)
+        ? rec.tokens
+        : null;
+    if (rawWordsField && rawWordsField.length > 0) {
+      words = parseWordsArray(rawWordsField, lineId, startSec, endSec);
     } else {
       const textVal = rec.text ?? rec.caption ?? rec.content ?? rec.line;
       if (typeof textVal === 'string' && textVal.trim()) {
@@ -325,6 +356,30 @@ export function parseJsonToCaptionLines(jsonText: string): JsonImportResult {
         ? (rec.textAlign as CaptionTextAlign)
         : 'center';
 
+    const wordLayout: WordLayoutMode | undefined =
+      rec.wordLayout === 'horizontal' || rec.wordLayout === 'vertical'
+        ? rec.wordLayout
+        : undefined;
+
+    const firstTokenAnim =
+      Array.isArray(rec.tokens) &&
+      rec.tokens[0] &&
+      typeof rec.tokens[0] === 'object'
+        ? (rec.tokens[0] as Record<string, unknown>).animation
+        : undefined;
+    const rawBilingualAnim = rec.bilingualAnimation ?? firstTokenAnim;
+    const bilingualAnimation: AnimationStyleId | undefined =
+      typeof rawBilingualAnim === 'string' &&
+      VALID_BILINGUAL_STYLES.has(rawBilingualAnim as AnimationStyleId)
+        ? (rawBilingualAnim as AnimationStyleId)
+        : undefined;
+
+    const blockTheme: BlockThemeId | undefined =
+      typeof rec.blockTheme === 'string' &&
+      VALID_BLOCK_THEMES.has(rec.blockTheme as BlockThemeId)
+        ? (rec.blockTheme as BlockThemeId)
+        : undefined;
+
     lines.push({
       id: lineId,
       startSec: Number(lineStart.toFixed(3)),
@@ -333,6 +388,24 @@ export function parseJsonToCaptionLines(jsonText: string): JsonImportResult {
       preset,
       ...(stylePresetId ? { stylePresetId } : {}),
       ...(embeddedStylePreset ? { stylePreset: embeddedStylePreset } : {}),
+      ...(bilingualAnimation ? { bilingualAnimation } : {}),
+      ...(wordLayout ? { wordLayout } : {}),
+      ...(blockTheme ? { blockTheme } : {}),
+      ...(typeof rec.tiltAngle === 'number' && Number.isFinite(rec.tiltAngle)
+        ? { tiltAngle: rec.tiltAngle }
+        : {}),
+      ...(typeof rec.sinhalaGuard === 'boolean'
+        ? { sinhalaGuard: rec.sinhalaGuard }
+        : {}),
+      ...(typeof rec.strikethroughEnabled === 'boolean'
+        ? { strikethroughEnabled: rec.strikethroughEnabled }
+        : {}),
+      ...(rec.calloutDirection === 'top' || rec.calloutDirection === 'bottom'
+        ? { calloutDirection: rec.calloutDirection }
+        : {}),
+      ...(typeof rec.lowerThirdBanner === 'boolean'
+        ? { lowerThirdBanner: rec.lowerThirdBanner }
+        : {}),
       ...(timingMode ? { timingMode } : {}),
       fontFamily,
       fontSize: asNumber(rec.fontSize, 60),

@@ -12,6 +12,8 @@ import {
 } from '@/lib/depthSegmentation';
 import { resolveEffectivePreset } from '@/lib/captionStyleEngine';
 import { drawStyledCaptionLine } from '@/lib/styledCanvasRenderer';
+import { drawBilingualCaptionLine } from '@/lib/bilingualCanvasRenderer';
+import { containsSinhala } from '@/lib/sinhalaTextUtils';
 import {
   demuxMp4VideoTrack,
   StreamingSampleReader,
@@ -245,6 +247,10 @@ function drawTieredCaptionLine(
     tierWords.forEach((word, idx) => {
       const w = ctx.measureText(word.text).width;
       const item: MeasuredWord = { word, index: idx, width: w };
+      if (line.wordLayout === 'vertical') {
+        rows.push([item]);
+        return;
+      }
       const added = row.length === 0 ? w : gap + w;
       if (row.length > 0 && rowW + added > maxContentWidth) {
         rows.push(row);
@@ -509,6 +515,11 @@ function drawCaptionLine(
 ): void {
   if (line.words.length === 0) return;
 
+  if (line.bilingualAnimation) {
+    drawBilingualCaptionLine(ctx, line, currentSec, canvasWidth, canvasHeight);
+    return;
+  }
+
   const styledPreset = resolveEffectivePreset(line);
   if (styledPreset) {
     drawStyledCaptionLine(
@@ -552,12 +563,18 @@ function drawCaptionLine(
       : '#FFFFFF'
     : (line.backgroundColor ?? '#000000');
   const align = line.textAlign ?? 'center';
+  const hasSinhalaWords =
+    (line.sinhalaGuard ?? true) &&
+    line.words.some((w) => containsSinhala(w.text));
   const defaultTracking = isMonoBox ? 4 : isHandwritten ? 3 : 0;
-  const letterSpacingPx =
-    ((line.letterSpacing ?? 0) !== 0
-      ? (line.letterSpacing ?? 0)
-      : defaultTracking) * scaleFactor;
-  const lineSpacing = line.lineSpacing ?? 1.25;
+  const letterSpacingPx = hasSinhalaWords
+    ? 0
+    : ((line.letterSpacing ?? 0) !== 0
+        ? (line.letterSpacing ?? 0)
+        : defaultTracking) * scaleFactor;
+  const lineSpacing = hasSinhalaWords
+    ? Math.max(1.35, line.lineSpacing ?? 1.35)
+    : (line.lineSpacing ?? 1.25);
 
   ctx.save();
   if (isHandwritten) {
@@ -610,10 +627,13 @@ function drawCaptionLine(
       : 0;
   const maxContentWidth = canvasWidth - sideMargin * 2 - bgPadX * 2;
 
-  // Measure every whole word and wrap into rows
+  // Measure every whole word and wrap into rows (or 1 word per row in vertical layout)
   const measured: MeasuredWord[] = line.words.map((word, index) => {
+    const wordHasSi = (line.sinhalaGuard ?? true) && containsSinhala(word.text);
     const displayText =
-      isHandwritten || isMonoBox ? word.text.toUpperCase() : word.text;
+      (isHandwritten || isMonoBox) && !wordHasSi
+        ? word.text.toUpperCase()
+        : word.text;
     return {
       word,
       index,
@@ -623,25 +643,31 @@ function drawCaptionLine(
   });
 
   const rows: MeasuredWord[][] = [];
-  let currentRow: MeasuredWord[] = [];
-  let currentRowWidth = 0;
-
-  for (const item of measured) {
-    const addedWidth =
-      currentRow.length === 0 ? item.width : wordGap + item.width;
-    if (
-      currentRow.length > 0 &&
-      currentRowWidth + addedWidth > maxContentWidth
-    ) {
-      rows.push(currentRow);
-      currentRow = [item];
-      currentRowWidth = item.width;
-    } else {
-      currentRow.push(item);
-      currentRowWidth += addedWidth;
+  if (line.wordLayout === 'vertical') {
+    for (const item of measured) {
+      rows.push([item]);
     }
+  } else {
+    let currentRow: MeasuredWord[] = [];
+    let currentRowWidth = 0;
+
+    for (const item of measured) {
+      const addedWidth =
+        currentRow.length === 0 ? item.width : wordGap + item.width;
+      if (
+        currentRow.length > 0 &&
+        currentRowWidth + addedWidth > maxContentWidth
+      ) {
+        rows.push(currentRow);
+        currentRow = [item];
+        currentRowWidth = item.width;
+      } else {
+        currentRow.push(item);
+        currentRowWidth += addedWidth;
+      }
+    }
+    if (currentRow.length > 0) rows.push(currentRow);
   }
-  if (currentRow.length > 0) rows.push(currentRow);
 
   const rowHeight = Math.max(
     Math.round(fontSize * 0.95),

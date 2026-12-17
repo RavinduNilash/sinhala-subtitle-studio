@@ -41,6 +41,8 @@ const MonoBoxPreset: React.FC<PresetProps> = ({
   strokeWidth = 0,
   shadowEnabled = false,
   textAlign = 'center',
+  wordLayout = 'horizontal',
+  sinhalaGuard = true,
   wordSpacing = DEFAULT_WORD_SPACING_EM,
   letterSpacing = DEFAULT_LETTER_SPACING_PX,
   lineSpacing = DEFAULT_LINE_SPACING,
@@ -86,7 +88,10 @@ const MonoBoxPreset: React.FC<PresetProps> = ({
           wordSpacing,
           lineSpacing,
           effectiveTracking,
-          0.08
+          0.08,
+          wordLayout,
+          words,
+          sinhalaGuard
         )}
       >
         {words.map((word) => {
@@ -109,7 +114,10 @@ const MonoBoxPreset: React.FC<PresetProps> = ({
                 fontFamily: stackFont,
                 fontSize,
                 fontWeight: 500,
-                textTransform: 'uppercase',
+                textTransform:
+                  sinhalaGuard && /[\u0D80-\u0DFF]/.test(word.text)
+                    ? 'none'
+                    : 'uppercase',
                 color: isActive ? highlightColor : textColor,
                 WebkitTextStroke:
                   strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',

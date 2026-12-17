@@ -198,6 +198,9 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
   const shadowEnabled = line.shadowEnabled ?? true;
   const wordSpacingEm = line.wordSpacing ?? DEFAULT_WORD_SPACING_EM;
   const textAlign = line.textAlign ?? 'center';
+  const wordLayout = line.wordLayout ?? 'horizontal';
+  const isVerticalLayout = wordLayout === 'vertical';
+  const sinhalaGuard = line.sinhalaGuard ?? true;
   const justify = alignToJustify(textAlign);
 
   const keyWordIds = React.useMemo(
@@ -373,12 +376,19 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
 
     const showColorSplit = motion.ambient === 'color-split';
 
+    const isWordSinhala = /[\u0D80-\u0DFF]/.test(word.text);
+    const effectiveWordLetterSpacing =
+      isWordSinhala && sinhalaGuard ? 0 : letterSpacingPx;
+
     const commonTextStyle: React.CSSProperties = {
       fontSize: wordFontSize,
       fontWeight: typography.fontWeight,
       fontStyle: typography.italic ? 'italic' : 'normal',
       lineHeight: safeLineHeight,
-      letterSpacing: letterSpacingPx !== 0 ? `${letterSpacingPx}px` : undefined,
+      letterSpacing:
+        effectiveWordLetterSpacing !== 0
+          ? `${effectiveWordLetterSpacing}px`
+          : undefined,
       whiteSpace: 'nowrap',
       position: 'relative',
       zIndex: 2,
@@ -598,10 +608,11 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
       <div
         style={{
           display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: justify,
-          alignItems: 'baseline',
-          columnGap,
+          flexDirection: isVerticalLayout ? 'column' : 'row',
+          flexWrap: isVerticalLayout ? 'nowrap' : 'wrap',
+          justifyContent: isVerticalLayout ? 'center' : justify,
+          alignItems: isVerticalLayout ? justify : 'baseline',
+          columnGap: isVerticalLayout ? 0 : columnGap,
           rowGap,
           lineHeight: safeLineHeight,
         }}

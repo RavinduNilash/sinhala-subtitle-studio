@@ -1,5 +1,10 @@
 import type React from 'react';
-import type { CaptionTextAlign, WordToken } from '@/types/caption';
+import type {
+  CaptionTextAlign,
+  WordLayoutMode,
+  WordToken,
+} from '@/types/caption';
+import { containsSinhala } from '@/lib/sinhalaTextUtils';
 
 export const DEFAULT_WORD_SPACING_EM = 0.35;
 export const DEFAULT_LETTER_SPACING_PX = 0;
@@ -15,6 +20,8 @@ export interface PresetProps {
   strokeWidth?: number;
   shadowEnabled?: boolean;
   textAlign?: CaptionTextAlign;
+  wordLayout?: WordLayoutMode;
+  sinhalaGuard?: boolean;
   wordSpacing?: number;
   letterSpacing?: number;
   lineSpacing?: number;
@@ -68,7 +75,7 @@ export function hexToRgba(hex: string, alpha: number): string {
 
 /**
  * Computes stroke-aware, user-adjustable flex spacing for whole-word Sinhala
- * captions (word spacing, letter spacing, and line spacing).
+ * captions (word spacing, letter spacing, line spacing, and horizontal/vertical word flow).
  */
 export function getCaptionContainerStyle(
   fontSize: number,
@@ -77,25 +84,39 @@ export function getCaptionContainerStyle(
   wordSpacing = DEFAULT_WORD_SPACING_EM,
   lineSpacing = DEFAULT_LINE_SPACING,
   letterSpacing = DEFAULT_LETTER_SPACING_PX,
-  extraHorizontalEm = 0
+  extraHorizontalEm = 0,
+  wordLayout: WordLayoutMode = 'horizontal',
+  words?: WordToken[],
+  sinhalaGuard = true
 ): React.CSSProperties {
   const columnGap = Math.max(
     0,
     Math.round(fontSize * (wordSpacing + extraHorizontalEm) + strokeWidth * 1.5)
   );
   const rowGap = Math.max(
-    0,
+    wordLayout === 'vertical' ? Math.round(fontSize * 0.14) : 0,
     Math.round(fontSize * Math.max(0, lineSpacing - 1) + strokeWidth * 1.5)
   );
 
+  const hasSinhala =
+    sinhalaGuard && Boolean(words?.some((w) => containsSinhala(w.text)));
+  const safeLetterSpacing = hasSinhala ? 0 : letterSpacing;
+  const safeLineHeight = hasSinhala
+    ? Math.max(1.35, Math.min(1.6, lineSpacing))
+    : Math.max(0.95, Math.min(1.5, lineSpacing));
+
+  const isVertical = wordLayout === 'vertical';
+  const alignFlex = alignToJustify(textAlign);
+
   return {
     display: 'flex',
-    flexWrap: 'wrap',
-    justifyContent: alignToJustify(textAlign),
-    alignItems: 'center',
-    columnGap,
+    flexDirection: isVertical ? 'column' : 'row',
+    flexWrap: isVertical ? 'nowrap' : 'wrap',
+    justifyContent: isVertical ? 'center' : alignFlex,
+    alignItems: isVertical ? alignFlex : 'center',
+    columnGap: isVertical ? 0 : columnGap,
     rowGap,
-    lineHeight: Math.max(0.95, Math.min(1.4, lineSpacing)),
-    letterSpacing: letterSpacing !== 0 ? `${letterSpacing}px` : undefined,
+    lineHeight: safeLineHeight,
+    letterSpacing: safeLetterSpacing !== 0 ? `${safeLetterSpacing}px` : undefined,
   };
 }

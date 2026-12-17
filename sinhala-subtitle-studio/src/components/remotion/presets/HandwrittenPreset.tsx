@@ -24,6 +24,8 @@ const HandwrittenPreset: React.FC<PresetProps> = ({
   strokeWidth = 0,
   shadowEnabled = true,
   textAlign = 'center',
+  wordLayout = 'horizontal',
+  sinhalaGuard = true,
   wordSpacing = DEFAULT_WORD_SPACING_EM,
   letterSpacing = DEFAULT_LETTER_SPACING_PX,
   lineSpacing = DEFAULT_LINE_SPACING,
@@ -44,7 +46,10 @@ const HandwrittenPreset: React.FC<PresetProps> = ({
         wordSpacing,
         lineSpacing,
         effectiveTracking,
-        0.06
+        0.06,
+        wordLayout,
+        words,
+        sinhalaGuard
       )}
     >
       {words.map((word) => {
@@ -79,7 +84,10 @@ const HandwrittenPreset: React.FC<PresetProps> = ({
               fontSize: Math.round(fontSize * 1.08),
               fontWeight: 700,
               fontStyle: 'italic',
-              textTransform: 'uppercase',
+              textTransform:
+                sinhalaGuard && /[\u0D80-\u0DFF]/.test(word.text)
+                  ? 'none'
+                  : 'uppercase',
               color: isActive ? highlightColor : textColor,
               WebkitTextStroke:
                 strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',

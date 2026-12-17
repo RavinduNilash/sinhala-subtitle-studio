@@ -25,6 +25,8 @@ const EditorialSerifPreset: React.FC<PresetProps> = ({
   strokeWidth = 0,
   shadowEnabled = true,
   textAlign = 'center',
+  wordLayout = 'horizontal',
+  sinhalaGuard = true,
   wordSpacing = DEFAULT_WORD_SPACING_EM,
   letterSpacing = DEFAULT_LETTER_SPACING_PX,
   lineSpacing = DEFAULT_LINE_SPACING,
@@ -33,6 +35,8 @@ const EditorialSerifPreset: React.FC<PresetProps> = ({
   const { fps } = useVideoConfig();
   const currentSec = frame / fps;
 
+  const isVertical = wordLayout === 'vertical';
+  const hasSinhala = sinhalaGuard && words.some((w) => /[\u0D80-\u0DFF]/.test(w.text));
   const { topWords, accentWords } = splitWordsIntoTiers(words);
   const isSingleWordHeadline = words.length === 1;
   const justify = alignToJustify(textAlign);
@@ -76,13 +80,18 @@ const EditorialSerifPreset: React.FC<PresetProps> = ({
         <div
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: justify,
-            alignItems: 'center',
-            columnGap: wordGap,
+            flexDirection: isVertical ? 'column' : 'row',
+            flexWrap: isVertical ? 'nowrap' : 'wrap',
+            justifyContent: isVertical ? 'center' : justify,
+            alignItems: isVertical ? alignItems : 'center',
+            columnGap: isVertical ? 0 : wordGap,
             rowGap: Math.round(fontSize * 0.14),
-            lineHeight: 1.08,
-            letterSpacing: letterSpacing !== 0 ? `${letterSpacing}px` : '-0.015em',
+            lineHeight: hasSinhala ? 1.38 : 1.08,
+            letterSpacing: hasSinhala
+              ? 0
+              : letterSpacing !== 0
+                ? `${letterSpacing}px`
+                : '-0.015em',
           }}
         >
           {topWords.map((word) => {
@@ -119,13 +128,18 @@ const EditorialSerifPreset: React.FC<PresetProps> = ({
         <div
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: justify,
-            alignItems: 'center',
-            columnGap: wordGap,
+            flexDirection: isVertical ? 'column' : 'row',
+            flexWrap: isVertical ? 'nowrap' : 'wrap',
+            justifyContent: isVertical ? 'center' : justify,
+            alignItems: isVertical ? alignItems : 'center',
+            columnGap: isVertical ? 0 : wordGap,
             rowGap: Math.round(fontSize * 0.14),
-            lineHeight: 1.06,
-            letterSpacing: letterSpacing !== 0 ? `${letterSpacing}px` : '-0.02em',
+            lineHeight: hasSinhala ? 1.38 : 1.06,
+            letterSpacing: hasSinhala
+              ? 0
+              : letterSpacing !== 0
+                ? `${letterSpacing}px`
+                : '-0.02em',
           }}
         >
           {accentWords.map((word) => {

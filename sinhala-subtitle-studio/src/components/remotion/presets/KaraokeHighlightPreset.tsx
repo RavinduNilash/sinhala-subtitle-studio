@@ -20,6 +20,8 @@ const KaraokeHighlightPreset: React.FC<PresetProps> = ({
   strokeWidth = 2,
   shadowEnabled = true,
   textAlign = 'center',
+  wordLayout = 'horizontal',
+  sinhalaGuard = true,
   wordSpacing = DEFAULT_WORD_SPACING_EM,
   letterSpacing = DEFAULT_LETTER_SPACING_PX,
   lineSpacing = DEFAULT_LINE_SPACING,
@@ -36,7 +38,11 @@ const KaraokeHighlightPreset: React.FC<PresetProps> = ({
         textAlign,
         wordSpacing,
         lineSpacing,
-        letterSpacing
+        letterSpacing,
+        0,
+        wordLayout,
+        words,
+        sinhalaGuard
       )}
     >
       {words.map((word) => {

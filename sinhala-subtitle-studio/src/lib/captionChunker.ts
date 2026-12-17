@@ -112,6 +112,7 @@ export function regroupCaptionLines(
         startSec: entry.word.startSec,
         endSec: Math.max(entry.word.endSec, entry.word.startSec + 0.05),
         ...(entry.word.isKeyWord ? { isKeyWord: true } : {}),
+        ...(entry.word.strikethrough ? { strikethrough: true } : {}),
         ...(entry.word.language ? { language: entry.word.language } : {}),
       }));
 
@@ -123,6 +124,14 @@ export function regroupCaptionLines(
         preset: firstStyle.preset,
         stylePresetId: firstStyle.stylePresetId,
         stylePreset: firstStyle.stylePreset,
+        bilingualAnimation: firstStyle.bilingualAnimation,
+        wordLayout: firstStyle.wordLayout,
+        blockTheme: firstStyle.blockTheme,
+        tiltAngle: firstStyle.tiltAngle,
+        sinhalaGuard: firstStyle.sinhalaGuard,
+        strikethroughEnabled: firstStyle.strikethroughEnabled,
+        calloutDirection: firstStyle.calloutDirection,
+        lowerThirdBanner: firstStyle.lowerThirdBanner,
         timingMode: firstStyle.timingMode,
         fontFamily: firstStyle.fontFamily,
         fontSize: firstStyle.fontSize,

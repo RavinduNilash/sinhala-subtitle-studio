@@ -14,8 +14,13 @@ import {
   Star,
   FileText,
   FileJson,
+  Strikethrough,
 } from 'lucide-react';
-import type { CaptionLine, VideoProject } from '@/types/caption';
+import {
+  BILINGUAL_ANIMATION_STYLES,
+  type CaptionLine,
+  type VideoProject,
+} from '@/types/caption';
 import { getCaptionPresetById } from '@/data/captionPresets';
 import {
   singlishToSinhala,
@@ -106,6 +111,14 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
       preset: lastLine?.preset ?? 'pop',
       stylePresetId: lastLine?.stylePresetId,
       stylePreset: lastLine?.stylePreset,
+      bilingualAnimation: lastLine?.bilingualAnimation,
+      wordLayout: lastLine?.wordLayout ?? 'horizontal',
+      blockTheme: lastLine?.blockTheme,
+      tiltAngle: lastLine?.tiltAngle,
+      sinhalaGuard: lastLine?.sinhalaGuard ?? true,
+      strikethroughEnabled: lastLine?.strikethroughEnabled,
+      calloutDirection: lastLine?.calloutDirection,
+      lowerThirdBanner: lastLine?.lowerThirdBanner,
       timingMode: lastLine?.timingMode,
       fontFamily: lastLine?.fontFamily ?? 'Noto Sans Sinhala',
       fontSize: lastLine?.fontSize ?? 60,
@@ -154,9 +167,11 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
             l.words.map((w) => w.text).join(' '),
             updated.startSec,
             updated.endSec
-          ).map((w, idx) =>
-            l.words[idx]?.isKeyWord ? { ...w, isKeyWord: true } : w
-          );
+          ).map((w, idx) => ({
+            ...w,
+            ...(l.words[idx]?.isKeyWord ? { isKeyWord: true } : {}),
+            ...(l.words[idx]?.strikethrough ? { strikethrough: true } : {}),
+          }));
           return updated;
         }),
       }));
@@ -173,9 +188,15 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
           const prevStarredTexts = new Set(
             l.words.filter((w) => w.isKeyWord).map((w) => w.text)
           );
+          const prevStruckTexts = new Set(
+            l.words.filter((w) => w.strikethrough).map((w) => w.text)
+          );
           const words = textToWordTokens(l.id, newText, l.startSec, l.endSec).map(
-            (w) =>
-              prevStarredTexts.has(w.text) ? { ...w, isKeyWord: true } : w
+            (w) => ({
+              ...w,
+              ...(prevStarredTexts.has(w.text) ? { isKeyWord: true } : {}),
+              ...(prevStruckTexts.has(w.text) ? { strikethrough: true } : {}),
+            })
           );
           return { ...l, words };
         }),
@@ -225,6 +246,24 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
             ...l,
             words: l.words.map((w) =>
               w.id === wordId ? { ...w, isKeyWord: !w.isKeyWord } : w
+            ),
+          };
+        }),
+      }));
+    },
+    [onUpdateProject]
+  );
+
+  const toggleWordStrikethrough = useCallback(
+    (lineId: string, wordId: string) => {
+      onUpdateProject((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) => {
+          if (l.id !== lineId) return l;
+          return {
+            ...l,
+            words: l.words.map((w) =>
+              w.id === wordId ? { ...w, strikethrough: !w.strikethrough } : w
             ),
           };
         }),
@@ -554,15 +593,27 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
                   className="w-14 rounded border border-[#2a2a3e] bg-[#0f0f14] px-1.5 py-0.5 text-xs text-white"
                 />
                 <span className="ml-auto flex items-center gap-1 truncate text-[10px] uppercase">
+                  {line.wordLayout === 'vertical' && (
+                    <span
+                      title="Vertical Word Stack"
+                      className="rounded bg-cyan-500/20 px-1 py-0.5 text-[9px] font-bold text-cyan-300"
+                    >
+                      V
+                    </span>
+                  )}
                   {line.depthEffect && (
                     <span className="rounded bg-[#6c5ce7]/30 px-1 py-0.5 text-[9px] font-bold text-[#c7c0ff]">
                       3D
                     </span>
                   )}
                   <span className="max-w-[92px] truncate">
-                    {line.stylePreset?.name ??
-                      getCaptionPresetById(line.stylePresetId)?.name ??
-                      line.preset}
+                    {line.bilingualAnimation
+                      ? (BILINGUAL_ANIMATION_STYLES.find(
+                          (s) => s.id === line.bilingualAnimation
+                        )?.shortLabel ?? line.bilingualAnimation)
+                      : (line.stylePreset?.name ??
+                        getCaptionPresetById(line.stylePresetId)?.name ??
+                        line.preset)}
                   </span>
                 </span>
                 <button
@@ -649,6 +700,30 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
                       <span>{w.text}</span>
                     </button>
                   ))}
+                  {line.bilingualAnimation === 'strikethrough_cancel' && (
+                    <div className="mt-1 flex w-full flex-wrap items-center gap-1 pt-1">
+                      <span className="text-[9px] uppercase tracking-wider text-[#e56b73]">
+                        Strike:
+                      </span>
+                      {line.words.map((w) => (
+                        <button
+                          key={`${w.id}-strike`}
+                          type="button"
+                          onClick={() => toggleWordStrikethrough(line.id, w.id)}
+                          title="Toggle animated cancel strikethrough on this word"
+                          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                            w.strikethrough
+                              ? 'bg-red-500/25 text-red-200 line-through ring-1 ring-red-500/60'
+                              : 'bg-[#14141e] text-[#a0a0b8] hover:bg-[#2a2a42] hover:text-white'
+                          }`}
+                          style={{ fontFamily: line.fontFamily }}
+                        >
+                          <Strikethrough size={9} />
+                          <span>{w.text}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

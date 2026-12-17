@@ -24,6 +24,8 @@ const WaveCaptionPreset: React.FC<PresetProps> = ({
   strokeWidth = 2,
   shadowEnabled = true,
   textAlign = 'center',
+  wordLayout = 'horizontal',
+  sinhalaGuard = true,
   wordSpacing = DEFAULT_WORD_SPACING_EM,
   letterSpacing = DEFAULT_LETTER_SPACING_PX,
   lineSpacing = DEFAULT_LINE_SPACING,
@@ -41,7 +43,10 @@ const WaveCaptionPreset: React.FC<PresetProps> = ({
         wordSpacing,
         lineSpacing,
         letterSpacing,
-        0.06
+        0.06,
+        wordLayout,
+        words,
+        sinhalaGuard
       )}
     >
       {words.map((word, idx) => {
