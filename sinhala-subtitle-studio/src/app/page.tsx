@@ -1,16 +1,19 @@
 'use client';
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { AudioLines } from 'lucide-react';
-import type {
-  AspectRatioMode,
-  CaptionLine,
-  VideoProject,
+import type { PlayerRef } from '@remotion/player';
+import { AudioLines, Keyboard } from 'lucide-react';
+import {
+  DEFAULT_BOTTOM_FADE,
+  type AspectRatioMode,
+  type BottomFadeConfig,
+  type CaptionLine,
+  type VideoProject,
 } from '@/types/caption';
 import { SAMPLE_PROJECT } from '@/data/sampleProject';
 import { extractChunkedAudioForTranscription } from '@/lib/audioExtractor';
 import {
-  regroupCaptionLines,
+  resizeCaptionLinesForSelection,
   type CaptionSplitLevel,
 } from '@/lib/captionChunker';
 import { parseSrtToLines } from '@/lib/srtUtils';
@@ -20,6 +23,7 @@ import PreviewStagePane from '@/components/editor/PreviewStagePane';
 import StyleInspectorPane from '@/components/editor/StyleInspectorPane';
 import ExportModal from '@/components/editor/ExportModal';
 import NoiseReducerModal from '@/components/editor/NoiseReducerModal';
+import ShortcutsModal from '@/components/editor/ShortcutsModal';
 
 interface TranscribeApiResponse {
   lines?: CaptionLine[];
@@ -34,11 +38,16 @@ export default function HomePage() {
   const [selectedLineIds, setSelectedLineIds] = useState<string[]>(
     SAMPLE_PROJECT.lines[0] ? [SAMPLE_PROJECT.lines[0].id] : []
   );
+  const [selectedWordIds, setSelectedWordIds] = useState<string[]>([]);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [singlishEnabled, setSinglishEnabled] = useState(false);
   const [showSafeZones, setShowSafeZones] = useState(false);
+  const [showFadeTrimPanel, setShowFadeTrimPanel] = useState(true);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isNoiseReducerOpen, setIsNoiseReducerOpen] = useState(false);
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
+  const [currentSec, setCurrentSec] = useState(0);
+  const [shortcutToast, setShortcutToast] = useState<string | null>(null);
   const [cleanedAudioUrl, setCleanedAudioUrl] = useState<string>('');
   const [cleanedAudioBuffer, setCleanedAudioBuffer] =
     useState<AudioBuffer | null>(null);
@@ -47,13 +56,40 @@ export default function HomePage() {
   const [transcribeError, setTranscribeError] = useState<string | null>(null);
   const [splitLevel, setSplitLevel] = useState<CaptionSplitLevel>(3);
 
-  // Keep refs for active object URLs to revoke cleanly on replace or unmount
+  // Keep refs for active object URLs & player control
+  const playerRef = useRef<PlayerRef>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const videoUrlRef = useRef<string>('');
   const cleanedAudioUrlRef = useRef<string>('');
   const activeTranscribeIdRef = useRef<number>(0);
   const transcribeAbortRef = useRef<AbortController | null>(null);
   const splitLevelRef = useRef<CaptionSplitLevel>(splitLevel);
   splitLevelRef.current = splitLevel;
+  const selectedLineIdsRef = useRef<string[]>(selectedLineIds);
+  selectedLineIdsRef.current = selectedLineIds;
+  const projectRef = useRef<VideoProject>(project);
+  projectRef.current = project;
+  const currentSecRef = useRef<number>(currentSec);
+  currentSecRef.current = currentSec;
+
+  const showToast = useCallback((msg: string) => {
+    setShortcutToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setShortcutToast(null);
+      toastTimerRef.current = null;
+    }, 1350);
+  }, []);
+
+  const handleSeekToSec = useCallback((sec: number) => {
+    const p = projectRef.current;
+    const clampedSec = Math.max(0, Math.min(p.durationSec, sec));
+    const frame = Math.round(clampedSec * p.fps);
+    playerRef.current?.seekTo(frame);
+    setCurrentSec(clampedSec);
+  }, []);
 
   const handleCancelTranscribe = useCallback(() => {
     activeTranscribeIdRef.current += 1;
@@ -65,6 +101,9 @@ export default function HomePage() {
 
   useEffect(() => {
     return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
       if (videoUrlRef.current) {
         URL.revokeObjectURL(videoUrlRef.current);
       }
@@ -111,39 +150,78 @@ export default function HomePage() {
 
   const handleSelectSingleLine = useCallback((id: string) => {
     setSelectedLineIds([id]);
+    setSelectedWordIds([]);
   }, []);
 
   const handleToggleLineSelection = useCallback((id: string) => {
+    setSelectedWordIds([]);
     setSelectedLineIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   }, []);
 
   const handleSelectAllLines = useCallback(() => {
+    setSelectedWordIds([]);
     setSelectedLineIds(project.lines.map((l) => l.id));
   }, [project.lines]);
 
   const handleClearSelection = useCallback(() => {
     setSelectedLineIds([]);
+    setSelectedWordIds([]);
+  }, []);
+
+  const handleSelectWordInLine = useCallback(
+    (lineId: string, wordId: string, multi = false) => {
+      setSelectedLineIds([lineId]);
+      setSelectedWordIds((prev) => {
+        if (multi) {
+          return prev.includes(wordId)
+            ? prev.filter((id) => id !== wordId)
+            : [...prev, wordId];
+        }
+        return prev.length === 1 && prev[0] === wordId ? [] : [wordId];
+      });
+    },
+    []
+  );
+
+  const handleClearWordSelection = useCallback(() => {
+    setSelectedWordIds([]);
   }, []);
 
   const handleChangeSplitLevel = useCallback((level: CaptionSplitLevel) => {
     setSplitLevel(level);
     setProject((prev) => {
       if (prev.lines.length === 0) return prev;
-      const regrouped = regroupCaptionLines(prev.lines, level);
-      setSelectedLineIds((curr) => {
-        const wasAllSelected =
-          curr.length > 0 && curr.length === prev.lines.length;
-        if (wasAllSelected) return regrouped.map((l) => l.id);
-        return regrouped[0] ? [regrouped[0].id] : [];
-      });
+      const { lines: nextLines, nextSelectedIds } =
+        resizeCaptionLinesForSelection(
+          prev.lines,
+          selectedLineIdsRef.current,
+          level
+        );
+      setSelectedLineIds(nextSelectedIds);
       return {
         ...prev,
-        lines: regrouped,
+        lines: nextLines,
       };
     });
   }, []);
+
+  const handleResizeLineWordCount = useCallback(
+    (lineId: string, targetWords: number) => {
+      setProject((prev) => {
+        if (prev.lines.length === 0) return prev;
+        const { lines: nextLines, nextSelectedIds } =
+          resizeCaptionLinesForSelection(prev.lines, [lineId], targetWords);
+        setSelectedLineIds(nextSelectedIds);
+        return {
+          ...prev,
+          lines: nextLines,
+        };
+      });
+    },
+    []
+  );
 
   const transcribeMediaFile = useCallback(
     async (file: File, durationSec?: number, replaceExisting = true) => {
@@ -436,6 +514,7 @@ export default function HomePage() {
                   prev.durationSec,
                   imported.lines[imported.lines.length - 1]?.endSec ?? prev.durationSec
                 )),
+          bottomFade: imported.bottomFade ?? prev.bottomFade,
           lines: imported.lines,
         }));
         setSelectedLineIds(imported.lines.map((l) => l.id));
@@ -460,6 +539,419 @@ export default function HomePage() {
     setProject((prev) => ({ ...prev, aspectRatio: aspect }));
   }, []);
 
+  const handleUpdateBottomFade = useCallback(
+    (updates: Partial<BottomFadeConfig>) => {
+      setProject((prev) => ({
+        ...prev,
+        bottomFade: {
+          ...(prev.bottomFade ?? DEFAULT_BOTTOM_FADE),
+          ...updates,
+        },
+      }));
+    },
+    []
+  );
+
+  // ── Global Studio Keyboard Shortcuts (safely disabled while typing in inputs/editable text) ──
+  useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (target.isContentEditable) return true;
+      return Boolean(target.closest('[contenteditable="true"]'));
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key;
+      const lower = key.toLowerCase();
+
+      // Always allow Esc to close open modals or exit editing
+      if (key === 'Escape') {
+        if (isShortcutsModalOpen) {
+          e.preventDefault();
+          setIsShortcutsModalOpen(false);
+          return;
+        }
+        if (isExportModalOpen) {
+          e.preventDefault();
+          setIsExportModalOpen(false);
+          return;
+        }
+        if (isNoiseReducerOpen) {
+          e.preventDefault();
+          setIsNoiseReducerOpen(false);
+          return;
+        }
+        if (isTypingTarget(e.target) && e.target instanceof HTMLElement) {
+          e.target.blur();
+          return;
+        }
+        if (selectedLineIdsRef.current.length > 0) {
+          setSelectedLineIds([]);
+          showToast('Selection cleared');
+        }
+        return;
+      }
+
+      // Cmd/Ctrl + E opens Export MP4 modal even while editing
+      if (mod && lower === 'e') {
+        e.preventDefault();
+        setIsExportModalOpen(true);
+        return;
+      }
+
+      // Never intercept regular keys when typing text or when a modal is open
+      if (
+        isTypingTarget(e.target) ||
+        isExportModalOpen ||
+        isNoiseReducerOpen
+      ) {
+        return;
+      }
+
+      // '?' opens or closes the Keyboard Shortcuts cheatsheet
+      if (key === '?' || (e.shiftKey && key === '/')) {
+        e.preventDefault();
+        setIsShortcutsModalOpen((prev) => !prev);
+        return;
+      }
+
+      if (isShortcutsModalOpen) return;
+
+      const proj = projectRef.current;
+      const player = playerRef.current;
+
+      // Cmd/Ctrl + A: Select all subtitle lines
+      if (mod && lower === 'a') {
+        if (proj.lines.length > 0) {
+          e.preventDefault();
+          setSelectedLineIds(proj.lines.map((l) => l.id));
+          showToast(`Selected all ${proj.lines.length} lines`);
+        }
+        return;
+      }
+
+      if (mod || e.altKey) return;
+
+      // Space: Play / Pause video preview
+      if (key === ' ') {
+        e.preventDefault();
+        if (player) {
+          const wasPlaying = player.isPlaying();
+          player.toggle();
+          showToast(wasPlaying ? 'Paused' : 'Playing');
+        }
+        return;
+      }
+
+      // Left / Right Arrow: Step 1 frame (Shift = ±1.0s)
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        e.preventDefault();
+        const dir = key === 'ArrowRight' ? 1 : -1;
+        const deltaSec = e.shiftKey ? dir * 1.0 : dir / Math.max(1, proj.fps);
+        const currFrame = player?.getCurrentFrame();
+        const baseSec =
+          currFrame !== undefined
+            ? currFrame / Math.max(1, proj.fps)
+            : currentSecRef.current;
+        const nextSec = Math.max(0, Math.min(proj.durationSec, baseSec + deltaSec));
+        handleSeekToSec(nextSec);
+        showToast(
+          e.shiftKey
+            ? `${dir > 0 ? '+1.0s' : '-1.0s'} (${nextSec.toFixed(1)}s)`
+            : `${dir > 0 ? '+1 frame' : '-1 frame'}`
+        );
+        return;
+      }
+
+      // J / K / L: NLE shuttle controls (-2s / Pause / +2s)
+      if (lower === 'j' || lower === 'k' || lower === 'l') {
+        e.preventDefault();
+        if (lower === 'k') {
+          player?.pause();
+          showToast('Paused');
+          return;
+        }
+        const delta = lower === 'l' ? 2 : -2;
+        const currFrame = player?.getCurrentFrame();
+        const baseSec =
+          currFrame !== undefined
+            ? currFrame / Math.max(1, proj.fps)
+            : currentSecRef.current;
+        const nextSec = Math.max(0, Math.min(proj.durationSec, baseSec + delta));
+        handleSeekToSec(nextSec);
+        showToast(`${delta > 0 ? '+2s' : '-2s'} (${nextSec.toFixed(1)}s)`);
+        return;
+      }
+
+      // M: Mute / Unmute preview audio
+      if (lower === 'm') {
+        e.preventDefault();
+        if (player) {
+          if (player.isMuted()) {
+            player.unmute();
+            showToast('Audio Unmuted');
+          } else {
+            player.mute();
+            showToast('Audio Muted');
+          }
+        }
+        return;
+      }
+
+      // Up / Down Arrow: Select previous / next subtitle line & jump preview to it
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        if (proj.lines.length === 0) return;
+        e.preventDefault();
+        const currIds = selectedLineIdsRef.current;
+        const currIdx =
+          currIds.length > 0
+            ? proj.lines.findIndex((l) => l.id === currIds[0])
+            : -1;
+        const nextIdx =
+          key === 'ArrowDown'
+            ? Math.min(proj.lines.length - 1, currIdx + 1)
+            : Math.max(0, currIdx <= 0 ? 0 : currIdx - 1);
+        const target = proj.lines[nextIdx];
+        if (target) {
+          setSelectedLineIds([target.id]);
+          handleSeekToSec(target.startSec);
+          showToast(`Line ${nextIdx + 1} / ${proj.lines.length}`);
+        }
+        return;
+      }
+
+      // H / V: Switch selected line(s) word popup flow to Horizontal / Vertical
+      if (lower === 'h' || lower === 'v') {
+        const ids = selectedLineIdsRef.current;
+        if (ids.length === 0) return;
+        e.preventDefault();
+        const layout = lower === 'v' ? 'vertical' : 'horizontal';
+        const targetSet = new Set(ids);
+        setProject((prev) => ({
+          ...prev,
+          lines: prev.lines.map((l) =>
+            targetSet.has(l.id) ? { ...l, wordLayout: layout } : l
+          ),
+        }));
+        showToast(
+          layout === 'vertical'
+            ? 'Word Flow: Vertical Stack'
+            : 'Word Flow: Horizontal'
+        );
+        return;
+      }
+
+      // [ / ]: Nudge selected caption timing -0.1s / +0.1s
+      if (key === '[' || key === ']') {
+        if (proj.lines.length === 0) return;
+        e.preventDefault();
+        const delta = key === ']' ? 0.1 : -0.1;
+        const ids = selectedLineIdsRef.current;
+        const targetSet =
+          ids.length > 0
+            ? new Set(ids)
+            : new Set(proj.lines.map((l) => l.id));
+        setProject((prev) => ({
+          ...prev,
+          lines: prev.lines.map((l) => {
+            if (!targetSet.has(l.id)) return l;
+            const nextStart = Math.max(0, Number((l.startSec + delta).toFixed(2)));
+            const dur = Math.max(0.15, l.endSec - l.startSec);
+            const nextEnd = Number((nextStart + dur).toFixed(2));
+            const actualDelta = nextStart - l.startSec;
+            return {
+              ...l,
+              startSec: nextStart,
+              endSec: nextEnd,
+              words: l.words.map((w) => ({
+                ...w,
+                startSec: Math.max(0, Number((w.startSec + actualDelta).toFixed(3))),
+                endSec: Math.max(0.05, Number((w.endSec + actualDelta).toFixed(3))),
+              })),
+            };
+          }),
+        }));
+        showToast(`Timing ${delta > 0 ? '+0.1s' : '-0.1s'}`);
+        return;
+      }
+
+      // N: Add new subtitle line
+      if (lower === 'n') {
+        e.preventDefault();
+        const lastLine = proj.lines[proj.lines.length - 1];
+        const startSec = lastLine ? lastLine.endSec + 0.5 : 0;
+        const endSec = startSec + 2.5;
+        const lineId = `line-${Date.now()}`;
+        const newLine: CaptionLine = {
+          id: lineId,
+          startSec,
+          endSec,
+          words: [
+            {
+              id: `${lineId}-w0`,
+              text: 'නව',
+              startSec,
+              endSec: startSec + 1.25,
+            },
+            {
+              id: `${lineId}-w1`,
+              text: 'පේළිය',
+              startSec: startSec + 1.25,
+              endSec,
+            },
+          ],
+          preset: lastLine?.preset ?? 'pop',
+          stylePresetId: lastLine?.stylePresetId,
+          stylePreset: lastLine?.stylePreset,
+          bilingualAnimation: lastLine?.bilingualAnimation,
+          wordLayout: lastLine?.wordLayout ?? 'horizontal',
+          blockTheme: lastLine?.blockTheme,
+          tiltAngle: lastLine?.tiltAngle,
+          sinhalaGuard: lastLine?.sinhalaGuard ?? true,
+          strikethroughEnabled: lastLine?.strikethroughEnabled,
+          calloutDirection: lastLine?.calloutDirection,
+          lowerThirdBanner: lastLine?.lowerThirdBanner,
+          timingMode: lastLine?.timingMode,
+          fontFamily: lastLine?.fontFamily ?? 'Noto Sans Sinhala',
+          fontSize: lastLine?.fontSize ?? 60,
+          yOffsetPercent: lastLine?.yOffsetPercent ?? 15,
+          textColor: lastLine?.textColor ?? '#FFFFFF',
+          highlightColor: lastLine?.highlightColor ?? '#FFD93D',
+          strokeColor: lastLine?.strokeColor ?? '#000000',
+          strokeWidth: lastLine?.strokeWidth ?? 2,
+          backgroundColor: lastLine?.backgroundColor ?? '#000000',
+          backgroundOpacity: lastLine?.backgroundOpacity ?? 0,
+          shadowEnabled: lastLine?.shadowEnabled ?? true,
+          textAlign: lastLine?.textAlign ?? 'center',
+          wordSpacing: lastLine?.wordSpacing ?? 0.35,
+          letterSpacing: lastLine?.letterSpacing ?? 0,
+          lineSpacing: lastLine?.lineSpacing ?? 1.25,
+          depthEffect: lastLine?.depthEffect ?? false,
+          depthThreshold: lastLine?.depthThreshold ?? 0.45,
+        };
+        setProject((prev) => ({ ...prev, lines: [...prev.lines, newLine] }));
+        setSelectedLineIds([lineId]);
+        handleSeekToSec(startSec);
+        showToast('Added new subtitle line');
+        return;
+      }
+
+      // Delete / Backspace: Remove selected subtitle line(s)
+      if (key === 'Delete' || key === 'Backspace') {
+        const ids = selectedLineIdsRef.current;
+        if (ids.length === 0) return;
+        e.preventDefault();
+        const delSet = new Set(ids);
+        setProject((prev) => ({
+          ...prev,
+          lines: prev.lines.filter((l) => !delSet.has(l.id)),
+        }));
+        setSelectedLineIds([]);
+        showToast(`Deleted ${ids.length} ${ids.length === 1 ? 'line' : 'lines'}`);
+        return;
+      }
+
+      // F: Toggle Bottom Color Fade ON / OFF
+      if (lower === 'f') {
+        e.preventDefault();
+        const nextEnabled = !(proj.bottomFade?.enabled ?? false);
+        handleUpdateBottomFade({ enabled: nextEnabled });
+        showToast(`Bottom Color Fade: ${nextEnabled ? 'ON' : 'OFF'}`);
+        return;
+      }
+
+      // T: Show / Hide Bottom Fade Trim panel
+      if (lower === 't') {
+        e.preventDefault();
+        setShowFadeTrimPanel((prev) => {
+          const next = !prev;
+          showToast(`Fade Trim Panel: ${next ? 'Shown' : 'Hidden'}`);
+          return next;
+        });
+        return;
+      }
+
+      // I / O: Snap Bottom Color Fade In / Out boundary to current playhead
+      if (lower === 'i' || lower === 'o') {
+        const bf = proj.bottomFade ?? DEFAULT_BOTTOM_FADE;
+        if (!bf.enabled) {
+          showToast('Turn on Bottom Fade (F) to trim In/Out');
+          return;
+        }
+        e.preventDefault();
+        const playSec = Number(
+          Math.max(0, Math.min(proj.durationSec, currentSecRef.current)).toFixed(2)
+        );
+        const existingRanges =
+          bf.ranges && bf.ranges.length > 0
+            ? bf.ranges
+            : [{ id: `fade-${Date.now()}`, startSec: 0, endSec: proj.durationSec }];
+        // Pick range containing playhead, or the last range
+        const targetRange =
+          existingRanges.find(
+            (r) => playSec >= r.startSec && playSec <= r.endSec
+          ) ?? existingRanges[existingRanges.length - 1];
+        const nextRanges = existingRanges.map((r) => {
+          if (r.id !== targetRange.id) return r;
+          if (lower === 'i') {
+            return {
+              ...r,
+              startSec: Math.min(playSec, Math.max(0, Number((r.endSec - 0.2).toFixed(2)))),
+            };
+          }
+          return {
+            ...r,
+            endSec: Math.max(
+              playSec,
+              Math.min(proj.durationSec, Number((r.startSec + 0.2).toFixed(2)))
+            ),
+          };
+        });
+        handleUpdateBottomFade({ ranges: nextRanges });
+        showToast(
+          lower === 'i'
+            ? `Fade In set to ${playSec.toFixed(1)}s`
+            : `Fade Out set to ${playSec.toFixed(1)}s`
+        );
+        return;
+      }
+
+      // G: Toggle Safe Zone guides
+      if (lower === 'g') {
+        e.preventDefault();
+        setShowSafeZones((prev) => {
+          const next = !prev;
+          showToast(`Safe Zones: ${next ? 'ON' : 'OFF'}`);
+          return next;
+        });
+        return;
+      }
+
+      // S: Toggle Singlish typing mode
+      if (lower === 's') {
+        e.preventDefault();
+        setSinglishEnabled((prev) => {
+          const next = !prev;
+          showToast(`Singlish Mode: ${next ? 'ON' : 'OFF'}`);
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    handleSeekToSec,
+    handleUpdateBottomFade,
+    isExportModalOpen,
+    isNoiseReducerOpen,
+    isShortcutsModalOpen,
+    showToast,
+  ]);
+
   return (
     <main className="flex h-screen flex-col overflow-hidden bg-[#0f0f14]">
       {/* Top bar */}
@@ -478,6 +970,18 @@ export default function HomePage() {
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs text-[#4a4a6a]">
+          <button
+            type="button"
+            onClick={() => setIsShortcutsModalOpen(true)}
+            title="Keyboard shortcuts (?)"
+            className="flex items-center gap-1.5 rounded-md border border-[#2a2a3e] bg-[#24243a] px-2.5 py-1 text-xs font-medium text-[#c0c0d8] transition-colors hover:border-[#6c5ce7] hover:text-white"
+          >
+            <Keyboard size={13} className="text-[#8b7ef8]" />
+            <span>Shortcuts</span>
+            <kbd className="rounded bg-[#14141e] px-1 font-mono text-[10px] text-[#a0a0b8]">
+              ?
+            </kbd>
+          </button>
           <button
             type="button"
             onClick={() => setIsNoiseReducerOpen(true)}
@@ -504,6 +1008,7 @@ export default function HomePage() {
           <SubtitleEditorPane
             project={project}
             selectedLineIds={selectedLineIds}
+            selectedWordIds={selectedWordIds}
             uploadedFile={uploadedFile}
             singlishEnabled={singlishEnabled}
             splitLevel={splitLevel}
@@ -514,7 +1019,10 @@ export default function HomePage() {
             onToggleLineSelection={handleToggleLineSelection}
             onSelectAllLines={handleSelectAllLines}
             onClearSelection={handleClearSelection}
+            onSelectWordInLine={handleSelectWordInLine}
+            onClearWordSelection={handleClearWordSelection}
             onChangeSplitLevel={handleChangeSplitLevel}
+            onResizeLineWordCount={handleResizeLineWordCount}
             onUpdateProject={handleUpdateProject}
             onToggleSinglish={() => setSinglishEnabled((p) => !p)}
             onTranscribeFile={(file) =>
@@ -530,14 +1038,22 @@ export default function HomePage() {
         <div className="flex-1">
           <PreviewStagePane
             project={project}
+            playerRef={playerRef}
+            currentSec={currentSec}
+            onCurrentSecChange={setCurrentSec}
+            onSeekToSec={handleSeekToSec}
             cleanedAudioUrl={cleanedAudioUrl || undefined}
             showSafeZones={showSafeZones}
+            showFadeTrimPanel={showFadeTrimPanel}
+            shortcutToast={shortcutToast}
             isTranscribing={isTranscribing}
             transcribeStatus={transcribeStatus}
             onToggleSafeZones={() => setShowSafeZones((p) => !p)}
+            onToggleFadeTrimPanel={() => setShowFadeTrimPanel((p) => !p)}
             onOpenNoiseReducer={() => setIsNoiseReducerOpen(true)}
             onUploadVideo={handleUploadVideo}
             onChangeAspect={handleChangeAspect}
+            onUpdateBottomFade={handleUpdateBottomFade}
           />
         </div>
 
@@ -546,8 +1062,13 @@ export default function HomePage() {
           <StyleInspectorPane
             project={project}
             selectedLineIds={selectedLineIds}
+            selectedWordIds={selectedWordIds}
+            showFadeTrimPanel={showFadeTrimPanel}
+            onToggleFadeTrimPanel={() => setShowFadeTrimPanel((p) => !p)}
             onSelectAllLines={handleSelectAllLines}
             onSelectSingleLine={handleSelectSingleLine}
+            onSelectWordInLine={handleSelectWordInLine}
+            onClearWordSelection={handleClearWordSelection}
             onUpdateProject={handleUpdateProject}
             onImportSrtFile={handleImportSrtFile}
             onImportJsonFile={handleImportJsonFile}
@@ -574,6 +1095,11 @@ export default function HomePage() {
         onClose={() => setIsNoiseReducerOpen(false)}
         onApplyCleanedAudioToProject={handleApplyCleanedAudioToProject}
         onClearProjectCleanedAudio={handleClearProjectCleanedAudio}
+      />
+      {/* Keyboard Shortcuts Cheatsheet Modal */}
+      <ShortcutsModal
+        isOpen={isShortcutsModalOpen}
+        onClose={() => setIsShortcutsModalOpen(false)}
       />
     </main>
   );

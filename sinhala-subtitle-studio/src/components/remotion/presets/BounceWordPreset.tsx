@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, spring, interpolate } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   DEFAULT_LETTER_SPACING_PX,
   DEFAULT_LINE_SPACING,
@@ -72,21 +73,29 @@ const BounceWordPreset: React.FC<PresetProps> = ({
         return (
           <span
             key={word.id}
-            style={{
-              fontFamily,
-              fontSize,
-              fontWeight: 700,
-              color: isActive ? highlightColor : textColor,
-              WebkitTextStroke:
-                strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-              paintOrder: 'stroke fill',
-              transform: `translateY(${translateY}px) scale(${scale})`,
-              display: 'inline-block',
-              whiteSpace: 'nowrap',
-              textShadow: shadowEnabled
-                ? '0 4px 12px rgba(0,0,0,0.7)'
-                : 'none',
-            }}
+            style={applyLegacyWordStyleOverride({
+              word,
+              baseFontFamily: fontFamily,
+              baseFontSize: fontSize,
+              baseStrokeWidth: strokeWidth,
+              baseStrokeColor: strokeColor,
+              sinhalaGuard,
+              baseStyle: {
+                fontFamily,
+                fontSize,
+                fontWeight: 700,
+                color: isActive ? highlightColor : textColor,
+                WebkitTextStroke:
+                  strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                paintOrder: 'stroke fill',
+                transform: `translateY(${translateY}px) scale(${scale})`,
+                display: 'inline-block',
+                whiteSpace: 'nowrap',
+                textShadow: shadowEnabled
+                  ? '0 4px 12px rgba(0,0,0,0.7)'
+                  : 'none',
+              },
+            })}
           >
             {word.text}
           </span>

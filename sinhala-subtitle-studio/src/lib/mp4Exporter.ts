@@ -2,6 +2,8 @@ import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import type { ImageSegmenter } from '@mediapipe/tasks-vision';
 import {
   ASPECT_DIMENSIONS,
+  computeBottomFadeAlpha,
+  type BottomFadeConfig,
   type CaptionLine,
   type VideoProject,
   type WordToken,
@@ -13,7 +15,13 @@ import {
 import { resolveEffectivePreset } from '@/lib/captionStyleEngine';
 import { drawStyledCaptionLine } from '@/lib/styledCanvasRenderer';
 import { drawBilingualCaptionLine } from '@/lib/bilingualCanvasRenderer';
+import { drawMixedWordCaptionLine } from '@/lib/mixedWordCanvasRenderer';
 import { containsSinhala } from '@/lib/sinhalaTextUtils';
+import {
+  getCustomWordBoxPadding,
+  lineHasMixedWordStyles,
+  resolveWordFontSize,
+} from '@/lib/wordStyleUtils';
 import {
   demuxMp4VideoTrack,
   StreamingSampleReader,
@@ -118,6 +126,36 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+/**
+ * Draws the smooth multi-stop bottom-up color fading layer behind captions
+ * (1:1 parity with SinhalaCaptionComposition).
+ */
+function drawBottomFadeOverlay(
+  ctx: CanvasRenderingContext2D,
+  bottomFade: BottomFadeConfig | undefined,
+  currentSec: number,
+  width: number,
+  height: number
+): void {
+  const peak = computeBottomFadeAlpha(bottomFade, currentSec);
+  if (!bottomFade?.enabled || peak <= 0.002) return;
+  const pct = clamp(bottomFade.heightPercent, 15, 85);
+  const fadeHeight = (height * pct) / 100;
+  const topY = height - fadeHeight;
+
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, height, 0, topY);
+  grad.addColorStop(0, hexToRgba(bottomFade.color, peak));
+  grad.addColorStop(0.22, hexToRgba(bottomFade.color, peak * 0.92));
+  grad.addColorStop(0.44, hexToRgba(bottomFade.color, peak * 0.68));
+  grad.addColorStop(0.66, hexToRgba(bottomFade.color, peak * 0.36));
+  grad.addColorStop(0.84, hexToRgba(bottomFade.color, peak * 0.12));
+  grad.addColorStop(1, hexToRgba(bottomFade.color, 0));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, topY, width, fadeHeight);
+  ctx.restore();
+}
+
 /** Draw background video with object-fit: cover, or studio gradient fallback */
 function drawVideoOrBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -159,6 +197,10 @@ interface MeasuredWord {
   index: number;
   width: number;
   displayText?: string;
+  wordFontStr?: string;
+  wordFontSize?: number;
+  customPadX?: number;
+  customPadY?: number;
 }
 
 function splitWordsIntoTiers(words: WordToken[]): {
@@ -515,6 +557,11 @@ function drawCaptionLine(
 ): void {
   if (line.words.length === 0) return;
 
+  if (lineHasMixedWordStyles(line)) {
+    drawMixedWordCaptionLine(ctx, line, currentSec, canvasWidth, canvasHeight);
+    return;
+  }
+
   if (line.bilingualAnimation) {
     drawBilingualCaptionLine(ctx, line, currentSec, canvasWidth, canvasHeight);
     return;
@@ -627,20 +674,53 @@ function drawCaptionLine(
       : 0;
   const maxContentWidth = canvasWidth - sideMargin * 2 - bgPadX * 2;
 
-  // Measure every whole word and wrap into rows (or 1 word per row in vertical layout)
+  // Measure every whole word (honoring any per-word style override) and wrap into rows
+  const baseFontStr = ctx.font;
   const measured: MeasuredWord[] = line.words.map((word, index) => {
+    const ws = word.style;
     const wordHasSi = (line.sinhalaGuard ?? true) && containsSinhala(word.text);
     const displayText =
       (isHandwritten || isMonoBox) && !wordHasSi
         ? word.text.toUpperCase()
         : word.text;
+    const wFontSize = resolveWordFontSize(word, fontSize);
+    const wItalic =
+      ws?.italic !== undefined ? ws.italic : isHandwritten;
+    const wWeight = ws?.fontWeight ?? (isMonoBox ? 500 : 700);
+    const wFamily = ws?.fontFamily
+      ? `"${ws.fontFamily}", "${line.fontFamily}", "Noto Sans Sinhala", sans-serif`
+      : null;
+    const wordFontStr =
+      ws && (ws.fontFamily || ws.fontSizeScale || ws.fontWeight || ws.italic !== undefined)
+        ? `${wItalic ? 'italic ' : ''}${wWeight} ${wFontSize}px ${wFamily ?? `"${line.fontFamily}", "Noto Sans Sinhala", sans-serif`}`
+        : baseFontStr;
+    ctx.font = wordFontStr;
+    const customBox = ws?.bgColor
+      ? getCustomWordBoxPadding(
+          word,
+          wFontSize,
+          ws.fontFamily ?? line.fontFamily,
+          scaleFactor,
+          line.sinhalaGuard ?? true
+        )
+      : null;
+    const extraPadX = customBox ? customBox.padX : pillPadX;
+    const extraPadY = customBox
+      ? Math.max(customBox.padTop, customBox.padBottom)
+      : pillPadY;
+
     return {
       word,
       index,
       displayText,
-      width: ctx.measureText(displayText).width + pillPadX * 2,
+      wordFontStr,
+      wordFontSize: wFontSize,
+      customPadX: extraPadX,
+      customPadY: extraPadY,
+      width: ctx.measureText(displayText).width + extraPadX * 2,
     };
   });
+  ctx.font = baseFontStr;
 
   const rows: MeasuredWord[][] = [];
   if (line.wordLayout === 'vertical') {
@@ -842,16 +922,41 @@ function drawCaptionLine(
       }
 
       if (opacity > 0.01) {
+        const ws = word.style;
+        const wFontSize = item.wordFontSize ?? fontSize;
+        const wPadX = item.customPadX ?? pillPadX;
+        const wPadY = item.customPadY ?? pillPadY;
+        const effectiveFill = ws?.textColor ?? fillColor;
+        const hasCustomBg = Boolean(ws?.bgColor);
         const wordCenterX = cursorX + width / 2;
         ctx.save();
+        if (item.wordFontStr) {
+          ctx.font = item.wordFontStr;
+        }
         ctx.globalAlpha = opacity;
         ctx.translate(wordCenterX + offsetX, rowCenterY + offsetY);
+        if (ws?.tiltAngle && Math.abs(ws.tiltAngle) > 0.05) {
+          ctx.rotate((ws.tiltAngle * Math.PI) / 180);
+        }
         ctx.scale(scale, scale);
 
         const drawX = -width / 2;
 
-        // Active pill background for 'box' preset
-        if (isPillPreset && isActive) {
+        // Custom per-word pill/box background OR active pill background for 'box' preset
+        if (hasCustomBg && ws?.bgColor) {
+          ctx.save();
+          ctx.fillStyle = ws.bgColor;
+          drawRoundedRect(
+            ctx,
+            drawX,
+            -wFontSize * 0.58 - wPadY,
+            width,
+            wFontSize * 1.16 + wPadY * 2,
+            Math.round((ws.bgRadiusPx ?? 12) * scaleFactor)
+          );
+          ctx.fill();
+          ctx.restore();
+        } else if (isPillPreset && isActive) {
           ctx.save();
           ctx.fillStyle = line.highlightColor;
           ctx.shadowColor = 'rgba(0,0,0,0.35)';
@@ -860,25 +965,25 @@ function drawCaptionLine(
           drawRoundedRect(
             ctx,
             drawX,
-            -fontSize * 0.56 - pillPadY,
+            -wFontSize * 0.56 - wPadY,
             width,
-            fontSize * 1.12 + pillPadY * 2,
-            fontSize * 0.22
+            wFontSize * 1.12 + wPadY * 2,
+            wFontSize * 0.22
           );
           ctx.fill();
           ctx.restore();
         }
 
         // Karaoke sweep underline
-        if (line.preset === 'karaoke' && karaokeProgress > 0) {
+        if (line.preset === 'karaoke' && karaokeProgress > 0 && !hasCustomBg) {
           ctx.save();
           ctx.fillStyle = hexToRgba(line.highlightColor, 0.32);
           const sweepW = width * karaokeProgress;
-          const barH = fontSize * 0.32;
+          const barH = wFontSize * 0.32;
           drawRoundedRect(
             ctx,
             drawX,
-            fontSize * 0.2,
+            wFontSize * 0.2,
             sweepW,
             barH,
             4 * scaleFactor
@@ -888,14 +993,14 @@ function drawCaptionLine(
         }
 
         // Glow (translucent aura behind crisp dark contrast edge) or drop shadow
-        if (glowBlur > 0) {
+        if (glowBlur > 0 && !hasCustomBg) {
           ctx.save();
           ctx.shadowColor = hexToRgba(line.highlightColor, 0.45);
           ctx.shadowBlur = glowBlur;
           ctx.shadowOffsetX = 0;
           ctx.shadowOffsetY = 0;
-          ctx.fillStyle = fillColor;
-          ctx.fillText(textToDraw, drawX + pillPadX, 0);
+          ctx.fillStyle = effectiveFill;
+          ctx.fillText(textToDraw, drawX + wPadX, 0);
           ctx.restore();
 
           if (shadowEnabled) {
@@ -904,7 +1009,7 @@ function drawCaptionLine(
             ctx.shadowOffsetX = 0;
             ctx.shadowOffsetY = 2 * scaleFactor;
           }
-        } else if (shadowEnabled && !isMonoBox) {
+        } else if (shadowEnabled && !isMonoBox && !hasCustomBg) {
           ctx.shadowColor = 'rgba(0,0,0,0.68)';
           ctx.shadowBlur = 10 * scaleFactor;
           ctx.shadowOffsetX = 0;
@@ -912,10 +1017,10 @@ function drawCaptionLine(
         }
 
         // Stroke first (paint-order: stroke fill)
-        if (strokeWidth > 0) {
-          ctx.strokeStyle = line.strokeColor;
+        if (strokeWidth > 0 && (!hasCustomBg || ws?.strokeColor)) {
+          ctx.strokeStyle = ws?.strokeColor ?? line.strokeColor;
           ctx.lineWidth = strokeWidth * 2;
-          ctx.strokeText(textToDraw, drawX + pillPadX, 0);
+          ctx.strokeText(textToDraw, drawX + wPadX, 0);
         }
 
         // Crisp fill text
@@ -924,8 +1029,25 @@ function drawCaptionLine(
           ctx.shadowOffsetX = 0;
           ctx.shadowOffsetY = 0;
         }
-        ctx.fillStyle = fillColor;
-        ctx.fillText(textToDraw, drawX + pillPadX, 0);
+        ctx.fillStyle = effectiveFill;
+        ctx.fillText(textToDraw, drawX + wPadX, 0);
+
+        // Optional per-word strikethrough
+        if (ws?.strikethrough) {
+          ctx.save();
+          const strikeH = Math.max(3, Math.round(wFontSize * 0.075));
+          ctx.fillStyle = effectiveFill;
+          drawRoundedRect(
+            ctx,
+            drawX + wPadX,
+            -strikeH / 2,
+            width - wPadX * 2,
+            strikeH,
+            strikeH / 2
+          );
+          ctx.fill();
+          ctx.restore();
+        }
 
         // Typewriter cursor bar
         if (drawCursor) {
@@ -933,9 +1055,9 @@ function drawCaptionLine(
           ctx.fillStyle = line.highlightColor;
           ctx.fillRect(
             width / 2 + 4 * scaleFactor,
-            -fontSize * 0.45,
+            -wFontSize * 0.45,
             3 * scaleFactor,
-            fontSize * 0.9
+            wFontSize * 0.9
           );
         }
 
@@ -1794,19 +1916,23 @@ export async function exportProjectToMp4({
       const activeLine = project.lines.find(
         (l) => currentSec >= l.startSec && currentSec < l.endSec
       );
+      const useDepthForFrame = Boolean(
+        activeLine?.depthEffect &&
+          depthSegmenter &&
+          depthSrcCanvas &&
+          depthSrcCtx &&
+          depthFgCanvas
+      );
+
+      // Capture raw video frame before drawing bottom fade so AI person segmentation stays accurate
+      if (useDepthForFrame && depthSrcCtx) {
+        depthSrcCtx.drawImage(canvas, 0, 0);
+      }
+
+      // Draw optional bottom-up color fade behind captions (honors trimmed time ranges)
+      drawBottomFadeOverlay(ctx, project.bottomFade, currentSec, width, height);
+
       if (activeLine) {
-        const useDepthForFrame = Boolean(
-          activeLine.depthEffect &&
-            depthSegmenter &&
-            depthSrcCanvas &&
-            depthSrcCtx &&
-            depthFgCanvas
-        );
-
-        if (useDepthForFrame && depthSrcCtx) {
-          depthSrcCtx.drawImage(canvas, 0, 0);
-        }
-
         drawCaptionLine(ctx, activeLine, currentSec, width, height, scaleFactor);
 
         if (

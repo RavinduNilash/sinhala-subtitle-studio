@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, interpolate } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   DEFAULT_LETTER_SPACING_PX,
   DEFAULT_LINE_SPACING,
@@ -71,23 +72,31 @@ const TypewriterLinePreset: React.FC<PresetProps> = ({
         return (
           <span
             key={word.id}
-            style={{
-              fontFamily,
-              fontSize,
-              fontWeight: 700,
-              color: isLatest ? highlightColor : textColor,
-              WebkitTextStroke:
-                strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-              paintOrder: 'stroke fill',
-              opacity,
-              transform: `translateX(${translateX}px)`,
-              display: 'inline-block',
-              textShadow: shadowEnabled
-                ? '0 2px 8px rgba(0,0,0,0.6)'
-                : 'none',
-              borderRight: isLatest ? `3px solid ${highlightColor}` : 'none',
-              paddingRight: isLatest ? 4 : 0,
-            }}
+            style={applyLegacyWordStyleOverride({
+              word,
+              baseFontFamily: fontFamily,
+              baseFontSize: fontSize,
+              baseStrokeWidth: strokeWidth,
+              baseStrokeColor: strokeColor,
+              sinhalaGuard,
+              baseStyle: {
+                fontFamily,
+                fontSize,
+                fontWeight: 700,
+                color: isLatest ? highlightColor : textColor,
+                WebkitTextStroke:
+                  strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                paintOrder: 'stroke fill',
+                opacity,
+                transform: `translateX(${translateX}px)`,
+                display: 'inline-block',
+                textShadow: shadowEnabled
+                  ? '0 2px 8px rgba(0,0,0,0.6)'
+                  : 'none',
+                borderRight: isLatest ? `3px solid ${highlightColor}` : 'none',
+                paddingRight: isLatest ? 4 : 0,
+              },
+            })}
           >
             {word.text}
           </span>

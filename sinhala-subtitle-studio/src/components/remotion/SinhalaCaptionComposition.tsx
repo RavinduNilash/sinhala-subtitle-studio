@@ -8,7 +8,11 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import type { CaptionLine } from '@/types/caption';
+import {
+  computeBottomFadeAlpha,
+  type BottomFadeConfig,
+  type CaptionLine,
+} from '@/types/caption';
 import PopWordPreset from './presets/PopWordPreset';
 import KaraokeHighlightPreset from './presets/KaraokeHighlightPreset';
 import TypewriterLinePreset from './presets/TypewriterLinePreset';
@@ -25,12 +29,18 @@ import StyledCaptionPreset from './presets/StyledCaptionPreset';
 import BilingualAnimationPreset from './presets/BilingualAnimationPreset';
 import DepthForegroundLayer from './DepthForegroundLayer';
 import { resolveEffectivePreset } from '@/lib/captionStyleEngine';
+import {
+  buildEffectiveWordLine,
+  lineHasMixedWordStyles,
+} from '@/lib/wordStyleUtils';
+import { alignToJustify, DEFAULT_WORD_SPACING_EM } from './presets/presetTypes';
 
 export interface SinhalaCaptionCompositionProps {
   videoUrl: string;
   cleanedAudioUrl?: string;
   lines: CaptionLine[];
   showSafeZones: boolean;
+  bottomFade?: BottomFadeConfig;
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -50,7 +60,7 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-const PresetRenderer: React.FC<{
+const SingleLinePresetRenderer: React.FC<{
   line: CaptionLine;
 }> = ({ line }) => {
   if (line.bilingualAnimation) {
@@ -111,11 +121,82 @@ const PresetRenderer: React.FC<{
   }
 };
 
+const PresetRenderer: React.FC<{
+  line: CaptionLine;
+}> = ({ line }) => {
+  const { width } = useVideoConfig();
+
+  if (lineHasMixedWordStyles(line)) {
+    const scale = width / 1080;
+    const isVertical = (line.wordLayout ?? 'horizontal') === 'vertical';
+    const align = alignToJustify(line.textAlign ?? 'center');
+    const baseSize = Math.round(line.fontSize * scale);
+    const colGap = Math.max(
+      Math.round(baseSize * 0.2),
+      Math.round(baseSize * (line.wordSpacing ?? DEFAULT_WORD_SPACING_EM))
+    );
+    const rowGap = Math.max(
+      Math.round(baseSize * 0.16),
+      Math.round(baseSize * Math.max(0.16, (line.lineSpacing ?? 1.35) - 1.12))
+    );
+
+    return (
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: isVertical ? 'column' : 'row',
+          flexWrap: isVertical ? 'nowrap' : 'wrap',
+          justifyContent: isVertical ? 'center' : align,
+          alignItems: isVertical ? align : 'center',
+          columnGap: isVertical ? 0 : colGap,
+          rowGap,
+          maxWidth: Math.round(width * 0.88),
+        }}
+      >
+        {line.words.map((word, idx) => {
+          const wordLine = buildEffectiveWordLine(line, word, idx);
+          const usesWordLegacyBox =
+            !wordLine.bilingualAnimation &&
+            !resolveEffectivePreset(wordLine) &&
+            wordLine.preset !== 'monoBox' &&
+            (wordLine.backgroundOpacity ?? 0) > 0 &&
+            !wordLine.words[0]?.style?.bgColor;
+
+          return (
+            <div
+              key={word.id}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                backgroundColor: usesWordLegacyBox
+                  ? hexToRgba(
+                      wordLine.backgroundColor ?? '#000000',
+                      wordLine.backgroundOpacity ?? 0
+                    )
+                  : undefined,
+                padding: usesWordLegacyBox
+                  ? `${Math.round(8 * scale)}px ${Math.round(16 * scale)}px`
+                  : 0,
+                borderRadius: usesWordLegacyBox ? Math.round(14 * scale) : 0,
+              }}
+            >
+              <SingleLinePresetRenderer line={wordLine} />
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return <SingleLinePresetRenderer line={line} />;
+};
+
 const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
   videoUrl,
   cleanedAudioUrl,
   lines,
   showSafeZones,
+  bottomFade,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -128,7 +209,9 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
 
   const hasStyledPreset = Boolean(
     activeLine &&
-      (activeLine.bilingualAnimation || resolveEffectivePreset(activeLine))
+      (lineHasMixedWordStyles(activeLine) ||
+        activeLine.bilingualAnimation ||
+        resolveEffectivePreset(activeLine))
   );
   const bgOpacity =
     activeLine?.preset === 'monoBox' || hasStyledPreset
@@ -143,6 +226,8 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
       : align === 'right'
         ? 'flex-end'
         : 'center';
+
+  const bottomFadeAlpha = computeBottomFadeAlpha(bottomFade, currentSec);
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#0a0a0a' }}>
@@ -181,6 +266,23 @@ const SinhalaCaptionComposition: React.FC<SinhalaCaptionCompositionProps> = ({
             </span>
           </div>
         </AbsoluteFill>
+      )}
+
+      {/* Bottom-up smooth color fade layer behind captions (soft shadow / mist scrim) */}
+      {bottomFade?.enabled && bottomFadeAlpha > 0.002 && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: `${Math.max(15, Math.min(85, bottomFade.heightPercent))}%`,
+            background: `linear-gradient(to top, ${hexToRgba(bottomFade.color, bottomFadeAlpha)} 0%, ${hexToRgba(bottomFade.color, bottomFadeAlpha * 0.92)} 22%, ${hexToRgba(bottomFade.color, bottomFadeAlpha * 0.68)} 44%, ${hexToRgba(bottomFade.color, bottomFadeAlpha * 0.36)} 66%, ${hexToRgba(bottomFade.color, bottomFadeAlpha * 0.12)} 84%, ${hexToRgba(bottomFade.color, 0)} 100%)`,
+            pointerEvents: 'none',
+            zIndex: 5,
+          }}
+        />
       )}
 
       {/* Active caption line (sits between background video and AI depth foreground) */}

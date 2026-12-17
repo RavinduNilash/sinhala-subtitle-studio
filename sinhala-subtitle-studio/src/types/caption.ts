@@ -271,6 +271,59 @@ export const ANIMATION_PRESETS: AnimationPresetOption[] = [
   },
 ];
 
+/** Optional per-word full style override inside a single caption line */
+export interface WordStyleOverride {
+  /** Override legacy animation / Studio Template preset for this word */
+  preset?: AnimationPreset;
+  /** Override Capify-inspired Caption Style Gallery preset ID for this word */
+  stylePresetId?: string;
+  /** Override embedded CaptionStylePreset (for gallery & saved looks) */
+  stylePreset?: CaptionStylePreset;
+  /** Override 6-style Bilingual Kinetic Animation for this word */
+  bilingualAnimation?: AnimationStyleId;
+  /** Override block/pill color theme for this word */
+  blockTheme?: BlockThemeId;
+  /** Override speech bubble pointer direction for this word */
+  calloutDirection?: 'top' | 'bottom';
+  /** Override lower-third accent banner variant for this word */
+  lowerThirdBanner?: boolean;
+  /** Override timing mode for this word */
+  timingMode?: TimingMode;
+
+  /** Override Sinhala/display font family for this specific word */
+  fontFamily?: SinhalaFontFamily;
+  /** Override absolute font size in px for this specific word */
+  fontSize?: number;
+  /** Relative font size multiplier for this word (0.6 – 1.8, default 1.0) */
+  fontSizeScale?: number;
+  /** Override text fill color (hex) */
+  textColor?: string;
+  /** Override highlight / accent color (hex) */
+  highlightColor?: string;
+  /** Optional pill/box background color behind this specific word (hex) */
+  bgColor?: string;
+  /** Optional box background opacity (0–1) */
+  backgroundOpacity?: number;
+  /** Optional pill/box corner radius in px (default 12) */
+  bgRadiusPx?: number;
+  /** Override font weight */
+  fontWeight?: 400 | 700 | 900;
+  /** Italic override */
+  italic?: boolean;
+  /** Tilt / rotation angle in degrees (-12 to +12) */
+  tiltAngle?: number;
+  /** Override outline/stroke color */
+  strokeColor?: string;
+  /** Override outline/stroke thickness in px */
+  strokeWidth?: number;
+  /** Override drop shadow enabled toggle */
+  shadowEnabled?: boolean;
+  /** Override letter spacing in px */
+  letterSpacing?: number;
+  /** Optional strikethrough decoration */
+  strikethrough?: boolean;
+}
+
 /** A single word with its timing window (never split mid-character) */
 export interface WordToken {
   id: string;
@@ -293,6 +346,8 @@ export interface WordToken {
   stackOrder?: number;
   /** Optional speech bubble pointer tail direction */
   calloutDirection?: 'top' | 'bottom';
+  /** Optional rich per-word style override (font, size, color, pill box, weight, italic, tilt) */
+  style?: WordStyleOverride;
 }
 
 /** One subtitle line containing whole-word tokens */
@@ -385,6 +440,89 @@ export type CaptionStyleConfig = Pick<
   | 'depthThreshold'
 >;
 
+/** A single trimmed time window where the bottom color fade is active */
+export interface BottomFadeRange {
+  id: string;
+  startSec: number;
+  endSec: number;
+}
+
+/** Bottom-up color fading scrim behind captions (like a soft shadow or white mist) */
+export interface BottomFadeConfig {
+  enabled: boolean;
+  /** Hex color of the bottom fade (e.g. '#FFFFFF' mist or '#000000' shadow) */
+  color: string;
+  /** Height rising from the bottom edge of the video (20–80%) */
+  heightPercent: number;
+  /** Peak opacity at the bottom edge (0.15–1.0) */
+  opacity: number;
+  /**
+   * Optional trimmed time ranges where the fade appears.
+   * When omitted or empty, the fade covers the entire video duration.
+   */
+  ranges?: BottomFadeRange[];
+  /** Smooth fade-in/out duration at segment edges in seconds (default: 0.25) */
+  transitionSec?: number;
+}
+
+export const DEFAULT_BOTTOM_FADE: BottomFadeConfig = {
+  enabled: false,
+  color: '#FFFFFF',
+  heightPercent: 50,
+  opacity: 0.92,
+  transitionSec: 0.25,
+};
+
+/**
+ * Pure deterministic alpha calculator for Bottom Color Fade shared 1:1 by
+ * Remotion live preview and HTML5 Canvas 2D MP4 export.
+ */
+export function computeBottomFadeAlpha(
+  bottomFade: BottomFadeConfig | undefined,
+  currentSec: number
+): number {
+  if (!bottomFade?.enabled) return 0;
+  const peak = Math.max(0, Math.min(1, bottomFade.opacity));
+  const ranges = bottomFade.ranges;
+  if (!ranges || ranges.length === 0) {
+    return peak;
+  }
+
+  const edgeSec = Math.max(0, bottomFade.transitionSec ?? 0.25);
+  let bestFactor = 0;
+
+  for (const range of ranges) {
+    const start = Math.min(range.startSec, range.endSec);
+    const end = Math.max(range.startSec, range.endSec);
+    if (currentSec < start || currentSec > end) continue;
+    const len = end - start;
+    if (len <= 0.001) continue;
+
+    if (edgeSec <= 0.001) {
+      bestFactor = 1;
+      break;
+    }
+
+    const effectiveEdge = Math.min(edgeSec, len * 0.5);
+    const inT = Math.min(1, (currentSec - start) / effectiveEdge);
+    const outT = Math.min(1, (end - currentSec) / effectiveEdge);
+    // Smoothstep ease so fade glides in and out gently
+    const smooth = (t: number) => t * t * (3 - 2 * t);
+    const factor = Math.min(smooth(inT), smooth(outT));
+    if (factor > bestFactor) bestFactor = factor;
+  }
+
+  return peak * bestFactor;
+}
+
+export const BOTTOM_FADE_SWATCHES: Array<{ label: string; color: string }> = [
+  { label: 'White Mist', color: '#FFFFFF' },
+  { label: 'Dark Shadow', color: '#000000' },
+  { label: 'Warm Cream', color: '#FAF6F0' },
+  { label: 'Deep Navy', color: '#0B1120' },
+  { label: 'Soft Rose', color: '#FFE4E6' },
+];
+
 /** Full video project state */
 export interface VideoProject {
   id: string;
@@ -394,6 +532,8 @@ export interface VideoProject {
   fps: number;
   aspectRatio: AspectRatioMode;
   lines: CaptionLine[];
+  /** Optional bottom-up color fade overlay behind captions */
+  bottomFade?: BottomFadeConfig;
 }
 
 /** Pixel dimensions for each aspect ratio */

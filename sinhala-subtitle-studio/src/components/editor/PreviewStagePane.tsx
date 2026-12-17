@@ -1,38 +1,87 @@
 'use client';
 
-import React, { useCallback, useMemo } from 'react';
-import { Player } from '@remotion/player';
-import { Upload, Grid3X3, MonitorPlay, Loader2, AudioLines } from 'lucide-react';
-import type { AspectRatioMode, VideoProject } from '@/types/caption';
-import { ASPECT_DIMENSIONS } from '@/types/caption';
+import React, { useCallback, useEffect, useMemo } from 'react';
+import { Player, type PlayerRef } from '@remotion/player';
+import {
+  Upload,
+  Grid3X3,
+  MonitorPlay,
+  Loader2,
+  AudioLines,
+  Scissors,
+} from 'lucide-react';
+import {
+  ASPECT_DIMENSIONS,
+  DEFAULT_BOTTOM_FADE,
+  type AspectRatioMode,
+  type BottomFadeConfig,
+  type VideoProject,
+} from '@/types/caption';
 import SinhalaCaptionComposition from '@/components/remotion/SinhalaCaptionComposition';
+import BottomFadeTimelineBar from './BottomFadeTimelineBar';
 
 interface PreviewStagePaneProps {
   project: VideoProject;
+  playerRef: React.RefObject<PlayerRef | null>;
+  currentSec: number;
+  onCurrentSecChange: (sec: number) => void;
+  onSeekToSec: (sec: number) => void;
   cleanedAudioUrl?: string;
   showSafeZones: boolean;
+  showFadeTrimPanel: boolean;
+  shortcutToast: string | null;
   isTranscribing: boolean;
   transcribeStatus: string | null;
   onToggleSafeZones: () => void;
+  onToggleFadeTrimPanel: () => void;
   onOpenNoiseReducer: () => void;
   onUploadVideo: (file: File) => void;
   onChangeAspect: (aspect: AspectRatioMode) => void;
+  onUpdateBottomFade: (updates: Partial<BottomFadeConfig>) => void;
 }
 
 const ASPECT_OPTIONS: AspectRatioMode[] = ['9:16', '4:5', '16:9'];
 
 const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
   project,
+  playerRef,
+  currentSec,
+  onCurrentSecChange,
+  onSeekToSec,
   cleanedAudioUrl,
   showSafeZones,
+  showFadeTrimPanel,
+  shortcutToast,
   isTranscribing,
   transcribeStatus,
   onToggleSafeZones,
+  onToggleFadeTrimPanel,
   onOpenNoiseReducer,
   onUploadVideo,
   onChangeAspect,
+  onUpdateBottomFade,
 }) => {
   const dims = ASPECT_DIMENSIONS[project.aspectRatio];
+  const bottomFade = project.bottomFade ?? DEFAULT_BOTTOM_FADE;
+  const isTrimPanelVisible = bottomFade.enabled && showFadeTrimPanel;
+
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!player) return;
+    const handleFrameUpdate = (e: { detail: { frame: number } }) => {
+      onCurrentSecChange(e.detail.frame / Math.max(1, project.fps));
+    };
+    player.addEventListener('frameupdate', handleFrameUpdate);
+    return () => {
+      player.removeEventListener('frameupdate', handleFrameUpdate);
+    };
+  }, [
+    playerRef,
+    onCurrentSecChange,
+    project.fps,
+    project.videoUrl,
+    project.aspectRatio,
+  ]);
 
   const handleFileSelect = useCallback(() => {
     const input = document.createElement('input');
@@ -45,9 +94,9 @@ const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
     input.click();
   }, [onUploadVideo]);
 
-  // Calculate display scale to fit in the preview area
+  // Calculate display scale to fit in the preview area (leave room only when trim bar is shown)
   const maxPreviewWidth = 480;
-  const maxPreviewHeight = 680;
+  const maxPreviewHeight = isTrimPanelVisible ? 530 : 680;
   const scale = Math.min(
     maxPreviewWidth / dims.width,
     maxPreviewHeight / dims.height
@@ -66,8 +115,15 @@ const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
       cleanedAudioUrl,
       lines: project.lines,
       showSafeZones,
+      bottomFade: project.bottomFade,
     }),
-    [project.videoUrl, cleanedAudioUrl, project.lines, showSafeZones]
+    [
+      project.videoUrl,
+      cleanedAudioUrl,
+      project.lines,
+      showSafeZones,
+      project.bottomFade,
+    ]
   );
 
   return (
@@ -101,6 +157,36 @@ const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
               </button>
             ))}
           </div>
+
+          {/* Show / Hide Bottom Fade Trim panel switch (visible when Bottom Color Fade is ON) */}
+          {bottomFade.enabled && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showFadeTrimPanel}
+              onClick={onToggleFadeTrimPanel}
+              title="Show or hide Bottom Fade Trim timeline (Shortcut: T)"
+              className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                showFadeTrimPanel
+                  ? 'border-[#6c5ce7]/60 bg-[#6c5ce7]/20 text-[#d6d1ff]'
+                  : 'border-[#2a2a3e] bg-[#1a1a24] text-[#a0a0b8] hover:text-white'
+              }`}
+            >
+              <Scissors size={12} />
+              <span>Fade Trim</span>
+              <span
+                className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${
+                  showFadeTrimPanel ? 'bg-[#6c5ce7]' : 'bg-[#2a2a3e]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform ${
+                    showFadeTrimPanel ? 'translate-x-3' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
+          )}
 
           {/* Safe zones toggle */}
           <button
@@ -147,12 +233,13 @@ const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
       </div>
 
       {/* Player area */}
-      <div className="flex flex-1 items-center justify-center p-4">
+      <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
         <div
           className="overflow-hidden rounded-lg shadow-2xl"
           style={{ width: displayWidth, height: displayHeight }}
         >
           <Player
+            ref={playerRef}
             component={SinhalaCaptionComposition}
             inputProps={inputProps}
             durationInFrames={durationInFrames}
@@ -165,7 +252,26 @@ const PreviewStagePane: React.FC<PreviewStagePaneProps> = ({
             autoPlay={false}
           />
         </div>
+
+        {/* Non-intrusive shortcut HUD toast */}
+        {shortcutToast && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-full border border-[#6c5ce7]/50 bg-[#141422]/90 px-3 py-1 text-xs font-medium text-[#e8e4ff] shadow-lg backdrop-blur-sm">
+            {shortcutToast}
+          </div>
+        )}
       </div>
+
+      {/* Visual Bottom Color Fade Trimmer directly beneath the video preview */}
+      {isTrimPanelVisible && (
+        <BottomFadeTimelineBar
+          bottomFade={bottomFade}
+          durationSec={project.durationSec}
+          currentSec={currentSec}
+          lines={project.lines}
+          onSeekToSec={onSeekToSec}
+          onUpdateBottomFade={onUpdateBottomFade}
+        />
+      )}
 
       {/* Footer info */}
       <div className="border-t border-[#2a2a3e] px-4 py-1.5 text-center text-xs text-[#4a4a6a]">

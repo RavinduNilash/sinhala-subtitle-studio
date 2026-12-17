@@ -155,7 +155,8 @@ export function computeBilingualLineState(params: {
     const isActive = currentSec >= word.startSec && currentSec < word.endSec;
     const isSpoken = currentSec >= word.startSec;
     const isKeyWord = keyWordIds.has(word.id);
-    const hasStrikethrough = strikeIds.has(word.id);
+    const hasStrikethrough =
+      strikeIds.has(word.id) || Boolean(word.style?.strikethrough);
 
     const tokenStart =
       timingMode === 'line'
@@ -173,11 +174,12 @@ export function computeBilingualLineState(params: {
     let pillScale = 1;
     let translateX = 0;
     let translateY = 0;
-    let rotateDeg = word.tiltAngle ?? 0;
+    let rotateDeg = word.style?.tiltAngle ?? word.tiltAngle ?? 0;
     let wipeProgress = 1;
     let strikeProgress = 0;
-    let barBgColor: string | undefined = word.bgColor;
-    let barTextColor: string = word.textColor ?? line.textColor ?? '#FFFFFF';
+    let barBgColor: string | undefined = word.style?.bgColor ?? word.bgColor;
+    let barTextColor: string =
+      word.style?.textColor ?? word.textColor ?? line.textColor ?? '#FFFFFF';
     let staggerOffsetX = 0;
 
     switch (animation) {
@@ -359,7 +361,7 @@ export function computeBilingualLineState(params: {
         translateX = (1 - enterEase) * -16 * scale + (1 - exitFactor) * 14 * scale;
 
         // Alternate primary (White) and secondary (Vibrant Orange) strips
-        const isEven = idx % 2 === 0;
+        const isEven = (word.stackOrder ?? idx) % 2 === 0;
         barBgColor =
           word.bgColor ?? (isEven ? palette.primaryBg : palette.secondaryBg);
         barTextColor =
@@ -397,7 +399,7 @@ export function computeBilingualLineState(params: {
         translateY = (1 - settleEase) * 10 * scale;
         tokenScale = isActive ? 1.035 : 1;
 
-        const isEven = idx % 2 === 0;
+        const isEven = (word.stackOrder ?? idx) % 2 === 0;
         if (line.lowerThirdBanner) {
           // Sleek white top bar (Video 2 00:06-00:08)
           barBgColor = word.bgColor ?? '#FFFFFF';
@@ -412,6 +414,13 @@ export function computeBilingualLineState(params: {
         }
         break;
       }
+    }
+
+    // Honor explicit per-word style overrides on top of preset defaults
+    if (word.style?.bgColor) barBgColor = word.style.bgColor;
+    if (word.style?.textColor) barTextColor = word.style.textColor;
+    if (word.style?.tiltAngle !== undefined) {
+      rotateDeg += word.style.tiltAngle;
     }
 
     return {

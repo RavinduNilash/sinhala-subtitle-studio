@@ -1,6 +1,6 @@
 import type { CaptionLine, WordToken } from '@/types/caption';
 
-export type CaptionSplitLevel = 1 | 2 | 3 | 5 | 8;
+export type CaptionSplitLevel = 1 | 2 | 3 | 4 | 5 | 8;
 
 export interface SplitLevelOption {
   maxWords: CaptionSplitLevel;
@@ -27,6 +27,12 @@ export const CAPTION_SPLIT_LEVELS: SplitLevelOption[] = [
     shortLabel: '3',
     label: '3 Words',
     description: '3 words per line (balanced reels)',
+  },
+  {
+    maxWords: 4,
+    shortLabel: '4',
+    label: '4 Words',
+    description: '4 words per line (medium promo)',
   },
   {
     maxWords: 5,
@@ -114,6 +120,7 @@ export function regroupCaptionLines(
         ...(entry.word.isKeyWord ? { isKeyWord: true } : {}),
         ...(entry.word.strikethrough ? { strikethrough: true } : {}),
         ...(entry.word.language ? { language: entry.word.language } : {}),
+        ...(entry.word.style ? { style: entry.word.style } : {}),
       }));
 
       output.push({
@@ -154,4 +161,171 @@ export function regroupCaptionLines(
   }
 
   return output;
+}
+
+function rebuildLineBounds(line: CaptionLine, words: WordToken[]): CaptionLine {
+  const startSec = Number((words[0]?.startSec ?? line.startSec).toFixed(2));
+  const rawEnd = words[words.length - 1]?.endSec ?? line.endSec;
+  const endSec = Number(Math.max(rawEnd, startSec + 0.1).toFixed(2));
+  return {
+    ...line,
+    startSec,
+    endSec,
+    words: words.map((w, idx) => ({
+      ...w,
+      id: `${line.id}-w${idx}`,
+    })),
+  };
+}
+
+/**
+ * Changes the word count ONLY for the currently selected caption line(s):
+ * - Single line selected:
+ *   - Decreasing word count keeps the first `targetWords` whole words on that line
+ *     and places the overflow words into a new line right after it (other lines untouched).
+ *   - Increasing word count pulls only the needed whole words from the immediately
+ *     following line(s) (trimming or removing emptied donor lines; preceding & unrelated lines untouched).
+ * - Multiple subset lines selected:
+ *   - Regroups ONLY contiguous runs of selected lines to `targetWords` words per line,
+ *     leaving all unselected lines completely untouched.
+ * - All lines (or no lines) selected:
+ *   - Regroups all lines cleanly using `regroupCaptionLines`.
+ */
+export function resizeCaptionLinesForSelection(
+  lines: CaptionLine[],
+  selectedLineIds: string[],
+  targetWords: number
+): { lines: CaptionLine[]; nextSelectedIds: string[] } {
+  const safeTarget = Math.max(1, Math.floor(targetWords));
+  if (lines.length === 0) {
+    return { lines, nextSelectedIds: [] };
+  }
+
+  const selectedSet = new Set(
+    selectedLineIds.filter((id) => lines.some((l) => l.id === id))
+  );
+
+  // Case 1: All lines or no lines selected -> apply globally across the project
+  if (selectedSet.size === 0 || selectedSet.size >= lines.length) {
+    const regrouped = regroupCaptionLines(lines, safeTarget);
+    return {
+      lines: regrouped,
+      nextSelectedIds:
+        selectedSet.size >= lines.length
+          ? regrouped.map((l) => l.id)
+          : regrouped[0]
+            ? [regrouped[0].id]
+            : [],
+    };
+  }
+
+  // Case 2: Exactly ONE line selected -> resize ONLY that single line
+  if (selectedSet.size === 1) {
+    const targetId = Array.from(selectedSet)[0];
+    const targetIdx = lines.findIndex((l) => l.id === targetId);
+    if (targetIdx < 0) return { lines, nextSelectedIds: selectedLineIds };
+
+    const targetLine = lines[targetIdx];
+    const currWords = targetLine.words;
+
+    if (currWords.length === safeTarget) {
+      return { lines, nextSelectedIds: [targetLine.id] };
+    }
+
+    // 2a. Shrinking: keep `safeTarget` words in targetLine, move overflow to a dedicated
+    // remainder line right after it (merging into an existing overflow of this same line
+    // so stepping 4 -> 3 -> 2 doesn't fragment into single-word lines, while never touching other lines).
+    if (currWords.length > safeTarget) {
+      const keptWords = currWords.slice(0, safeTarget);
+      const overflowWords = currWords.slice(safeTarget);
+      const updatedTarget = rebuildLineBounds(targetLine, keptWords);
+      const overflowLineId = `${targetLine.id}-overflow`;
+      const nextLine = lines[targetIdx + 1];
+
+      if (nextLine && nextLine.id === overflowLineId) {
+        const mergedOverflow = rebuildLineBounds(nextLine, [
+          ...overflowWords,
+          ...nextLine.words,
+        ]);
+        const nextLines = [
+          ...lines.slice(0, targetIdx),
+          updatedTarget,
+          mergedOverflow,
+          ...lines.slice(targetIdx + 2),
+        ];
+        return { lines: nextLines, nextSelectedIds: [updatedTarget.id] };
+      }
+
+      const overflowLine = rebuildLineBounds(
+        { ...targetLine, id: overflowLineId },
+        overflowWords
+      );
+
+      const nextLines = [
+        ...lines.slice(0, targetIdx),
+        updatedTarget,
+        overflowLine,
+        ...lines.slice(targetIdx + 1),
+      ];
+      return { lines: nextLines, nextSelectedIds: [updatedTarget.id] };
+    }
+
+    // 2b. Growing: pull only the needed whole words from immediately following line(s)
+    const combinedWords: WordToken[] = [...currWords];
+    let needed = safeTarget - combinedWords.length;
+    let cursor = targetIdx + 1;
+    const trailingDonorLines: CaptionLine[] = [];
+
+    while (needed > 0 && cursor < lines.length) {
+      const donor = lines[cursor];
+      if (donor.words.length <= needed) {
+        combinedWords.push(...donor.words);
+        needed -= donor.words.length;
+        cursor += 1;
+      } else {
+        const taken = donor.words.slice(0, needed);
+        const remaining = donor.words.slice(needed);
+        combinedWords.push(...taken);
+        trailingDonorLines.push(rebuildLineBounds(donor, remaining));
+        needed = 0;
+        cursor += 1;
+      }
+    }
+
+    const updatedTarget = rebuildLineBounds(targetLine, combinedWords);
+    const nextLines = [
+      ...lines.slice(0, targetIdx),
+      updatedTarget,
+      ...trailingDonorLines,
+      ...lines.slice(cursor),
+    ];
+    return { lines: nextLines, nextSelectedIds: [updatedTarget.id] };
+  }
+
+  // Case 3: Subset of multiple lines selected -> regroup only selected runs in place
+  const nextLines: CaptionLine[] = [];
+  const nextSelectedIds: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    if (!selectedSet.has(lines[i].id)) {
+      nextLines.push(lines[i]);
+      i += 1;
+      continue;
+    }
+
+    const run: CaptionLine[] = [];
+    while (i < lines.length && selectedSet.has(lines[i].id)) {
+      run.push(lines[i]);
+      i += 1;
+    }
+
+    const regroupedRun = regroupCaptionLines(run, safeTarget);
+    for (const rLine of regroupedRun) {
+      nextLines.push(rLine);
+      nextSelectedIds.push(rLine.id);
+    }
+  }
+
+  return { lines: nextLines, nextSelectedIds };
 }

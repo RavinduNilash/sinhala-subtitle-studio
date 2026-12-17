@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, interpolate, Easing } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   DEFAULT_LETTER_SPACING_PX,
   DEFAULT_LINE_SPACING,
@@ -79,26 +80,34 @@ const HandwrittenPreset: React.FC<PresetProps> = ({
         return (
           <span
             key={word.id}
-            style={{
-              fontFamily: stackFont,
-              fontSize: Math.round(fontSize * 1.08),
-              fontWeight: 700,
-              fontStyle: 'italic',
-              textTransform:
-                sinhalaGuard && /[\u0D80-\u0DFF]/.test(word.text)
-                  ? 'none'
-                  : 'uppercase',
-              color: isActive ? highlightColor : textColor,
-              WebkitTextStroke:
-                strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-              paintOrder: 'stroke fill',
-              opacity: reveal,
-              transform: `translateY(${floatY}px) scale(${scale})`,
-              display: 'inline-block',
-              textShadow: shadowEnabled
-                ? '0 3px 14px rgba(0,0,0,0.48), 0 1px 4px rgba(0,0,0,0.35)'
-                : 'none',
-            }}
+            style={applyLegacyWordStyleOverride({
+              word,
+              baseFontFamily: fontFamily,
+              baseFontSize: Math.round(fontSize * 1.08),
+              baseStrokeWidth: strokeWidth,
+              baseStrokeColor: strokeColor,
+              sinhalaGuard,
+              baseStyle: {
+                fontFamily: stackFont,
+                fontSize: Math.round(fontSize * 1.08),
+                fontWeight: 700,
+                fontStyle: 'italic',
+                textTransform:
+                  sinhalaGuard && /[\u0D80-\u0DFF]/.test(word.text)
+                    ? 'none'
+                    : 'uppercase',
+                color: isActive ? highlightColor : textColor,
+                WebkitTextStroke:
+                  strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                paintOrder: 'stroke fill',
+                opacity: reveal,
+                transform: `translateY(${floatY}px) scale(${scale})`,
+                display: 'inline-block',
+                textShadow: shadowEnabled
+                  ? '0 3px 14px rgba(0,0,0,0.48), 0 1px 4px rgba(0,0,0,0.35)'
+                  : 'none',
+              },
+            })}
           >
             {word.text}
           </span>

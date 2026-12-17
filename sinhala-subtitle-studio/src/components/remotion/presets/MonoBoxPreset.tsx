@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, interpolate } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   DEFAULT_LETTER_SPACING_PX,
   DEFAULT_LINE_SPACING,
@@ -110,21 +111,29 @@ const MonoBoxPreset: React.FC<PresetProps> = ({
           return (
             <span
               key={word.id}
-              style={{
-                fontFamily: stackFont,
-                fontSize,
-                fontWeight: 500,
-                textTransform:
-                  sinhalaGuard && /[\u0D80-\u0DFF]/.test(word.text)
-                    ? 'none'
-                    : 'uppercase',
-                color: isActive ? highlightColor : textColor,
-                WebkitTextStroke:
-                  strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-                paintOrder: 'stroke fill',
-                opacity: wordOpacity,
-                display: 'inline-block',
-              }}
+              style={applyLegacyWordStyleOverride({
+                word,
+                baseFontFamily: fontFamily,
+                baseFontSize: fontSize,
+                baseStrokeWidth: strokeWidth,
+                baseStrokeColor: strokeColor,
+                sinhalaGuard,
+                baseStyle: {
+                  fontFamily: stackFont,
+                  fontSize,
+                  fontWeight: 500,
+                  textTransform:
+                    sinhalaGuard && /[\u0D80-\u0DFF]/.test(word.text)
+                      ? 'none'
+                      : 'uppercase',
+                  color: isActive ? highlightColor : textColor,
+                  WebkitTextStroke:
+                    strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                  paintOrder: 'stroke fill',
+                  opacity: wordOpacity,
+                  display: 'inline-block',
+                },
+              })}
             >
               {word.text}
             </span>

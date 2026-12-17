@@ -16,6 +16,10 @@ import {
   splitLanguageRuns,
   type LanguageTextRun,
 } from '@/lib/sinhalaTextUtils';
+import {
+  getCustomWordBoxPadding,
+  resolveWordFontSize,
+} from '@/lib/wordStyleUtils';
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -67,13 +71,18 @@ interface MeasuredStyledWord {
 function buildFontString(
   lang: 'si' | 'en',
   fontSize: number,
-  preset: CaptionStylePreset
+  preset: CaptionStylePreset,
+  wordOverride?: WordToken['style']
 ): string {
-  const italic = preset.typography.italic ? 'italic ' : '';
-  const weight = preset.typography.fontWeight || 700;
+  const isItalic =
+    wordOverride?.italic !== undefined
+      ? wordOverride.italic
+      : Boolean(preset.typography.italic);
+  const italic = isItalic ? 'italic ' : '';
+  const weight = wordOverride?.fontWeight ?? preset.typography.fontWeight ?? 700;
   const family = buildPairedFontFamily(
     lang,
-    preset.typography.sinhalaFont,
+    wordOverride?.fontFamily ?? preset.typography.sinhalaFont,
     preset.typography.englishFont
   );
   return `${italic}${weight} ${fontSize}px ${family}`;
@@ -84,7 +93,8 @@ function measureWordRuns(
   text: string,
   fontSize: number,
   preset: CaptionStylePreset,
-  letterSpacingPx: number
+  letterSpacingPx: number,
+  wordOverride?: WordToken['style']
 ): { runs: MeasuredRun[]; textWidth: number } {
   const langRuns: LanguageTextRun[] = splitLanguageRuns(
     text,
@@ -95,7 +105,7 @@ function measureWordRuns(
 
   setCanvasLetterSpacing(ctx, letterSpacingPx);
   for (const run of langRuns) {
-    const font = buildFontString(run.lang, fontSize, preset);
+    const font = buildFontString(run.lang, fontSize, preset, wordOverride);
     ctx.font = font;
     const width = ctx.measureText(run.text).width;
     measured.push({ text: run.text, font, width });
@@ -244,9 +254,11 @@ export function drawStyledCaptionLine(
     });
     if (!state.visible) return;
 
-    const wordFontSize = state.isKeyWord
+    const ws = word.style;
+    const baseWordFontSize = state.isKeyWord
       ? Math.round(baseFontSize * typography.keyWordScale)
       : baseFontSize;
+    const wordFontSize = resolveWordFontSize(word, baseWordFontSize);
 
     const effectiveWordLetterSpacing =
       sinhalaGuard && /[\u0D80-\u0DFF]/.test(state.displayText)
@@ -258,17 +270,30 @@ export function drawStyledCaptionLine(
       state.displayText,
       wordFontSize,
       preset,
-      effectiveWordLetterSpacing
+      effectiveWordLetterSpacing,
+      ws
     );
 
-    const padX =
-      isSliding && palette.boxColor
+    const customBox = ws?.bgColor
+      ? getCustomWordBoxPadding(
+          word,
+          wordFontSize,
+          ws.fontFamily ?? typography.sinhalaFont,
+          scale,
+          sinhalaGuard
+        )
+      : null;
+
+    const padX = customBox
+      ? customBox.padX
+      : isSliding && palette.boxColor
         ? Math.round((palette.boxPaddingXPx ?? 14) * scale)
         : isMarker
           ? Math.round((palette.boxPaddingXPx ?? 12) * scale)
           : 0;
-    const padY =
-      (isSliding && palette.boxColor) || isMarker
+    const padY = customBox
+      ? Math.max(customBox.padTop, customBox.padBottom)
+      : (isSliding && palette.boxColor) || isMarker
         ? Math.max(
             Math.round((palette.boxPaddingYPx ?? 8) * scale),
             Math.ceil(wordFontSize * 0.25)
@@ -428,19 +453,27 @@ export function drawStyledCaptionLine(
     const rowCenterY = currentY + rh / 2;
 
     for (const item of row) {
-      const { state, runs, textWidth, padX, boxWidth, boxHeight, fontSize } = item;
+      const { word, state, runs, textWidth, padX, boxWidth, boxHeight, fontSize } =
+        item;
+      const ws = word.style;
       const wordCenterX = cursorX + boxWidth / 2;
 
+      const hasCustomWordBg = Boolean(ws?.bgColor);
       const hasActivePillBox =
-        isSliding && Boolean(palette.boxColor) && state.isActive;
+        hasCustomWordBg ||
+        (isSliding && Boolean(palette.boxColor) && state.isActive);
+      const activePillBgColor = ws?.bgColor ?? palette.boxColor;
       const hasActiveUnderline =
         isSliding && Boolean(palette.underlineColor) && state.isActive;
       const hasMarkerSwipe =
         isMarker && Boolean(palette.boxColor) && state.markerSwipeProgress > 0.01;
 
       const useKeyGradient =
-        Boolean(palette.keyWordGradient) && (state.isKeyWord || state.isActive);
-      const useTextGradient = !useKeyGradient && Boolean(palette.textGradient);
+        !ws?.textColor &&
+        Boolean(palette.keyWordGradient) &&
+        (state.isKeyWord || state.isActive);
+      const useTextGradient =
+        !ws?.textColor && !useKeyGradient && Boolean(palette.textGradient);
       const gradientStops = useKeyGradient
         ? palette.keyWordGradient!
         : useTextGradient
@@ -448,18 +481,24 @@ export function drawStyledCaptionLine(
           : null;
 
       const solidFillColor =
-        state.isActive && palette.spokenWordColor
+        ws?.textColor ??
+        (state.isActive && palette.spokenWordColor
           ? state.isKeyWord && palette.keyWordColor && !hasActivePillBox
             ? palette.keyWordColor
             : palette.spokenWordColor
           : state.isKeyWord && palette.keyWordColor && !isSliding
             ? palette.keyWordColor
-            : palette.textColor;
+            : palette.textColor);
 
       const hasLightWordBox =
         hasActivePillBox && isDarkHexColor(solidFillColor);
-      const effectiveStrokeWidth = hasLightWordBox ? 0 : strokeWidthPx;
+      const effectiveStrokeWidth =
+        hasLightWordBox || (hasCustomWordBg && !ws?.strokeColor)
+          ? 0
+          : strokeWidthPx;
+      const effectiveStrokeColor = ws?.strokeColor ?? palette.strokeColor ?? '#000000';
       const addShine =
+        !ws?.textColor &&
         (motion.ambient === 'chrome-shine' || motion.ambient === 'overlay-shine') &&
         (state.isKeyWord || state.isActive);
 
@@ -471,8 +510,9 @@ export function drawStyledCaptionLine(
       }
 
       ctx.translate(wordCenterX + state.translateX, rowCenterY + state.translateY);
-      if (state.rotateDeg !== 0) {
-        ctx.rotate((state.rotateDeg * Math.PI) / 180);
+      const totalRot = state.rotateDeg + (ws?.tiltAngle ?? 0);
+      if (Math.abs(totalRot) > 0.01) {
+        ctx.rotate((totalRot * Math.PI) / 180);
       }
       if (state.scale !== 1) {
         ctx.scale(state.scale, state.scale);
@@ -493,16 +533,18 @@ export function drawStyledCaptionLine(
 
       const textStartX = -textWidth / 2;
 
-      // Active word sliding pill / box background
-      if (hasActivePillBox && palette.boxColor) {
+      // Active word sliding pill / custom word pill box background
+      if (hasActivePillBox && activePillBgColor) {
         ctx.save();
-        const radius = Math.round((palette.boxRadiusPx ?? 12) * scale);
+        const radius = hasCustomWordBg
+          ? Math.round((ws?.bgRadiusPx ?? 12) * scale)
+          : Math.round((palette.boxRadiusPx ?? 12) * scale);
         if (shadowEnabled) {
           ctx.shadowColor = 'rgba(0,0,0,0.38)';
           ctx.shadowBlur = 14 * scale;
           ctx.shadowOffsetY = 4 * scale;
         }
-        ctx.fillStyle = palette.boxColor;
+        ctx.fillStyle = activePillBgColor;
         drawRoundedRect(
           ctx,
           -boxWidth / 2,
@@ -513,7 +555,11 @@ export function drawStyledCaptionLine(
         );
         ctx.fill();
 
-        if (palette.boxBorderColor && (palette.boxBorderWidthPx ?? 0) > 0) {
+        if (
+          !hasCustomWordBg &&
+          palette.boxBorderColor &&
+          (palette.boxBorderWidthPx ?? 0) > 0
+        ) {
           ctx.shadowBlur = 0;
           ctx.shadowOffsetY = 0;
           ctx.strokeStyle = palette.boxBorderColor;
@@ -635,6 +681,16 @@ export function drawStyledCaptionLine(
         ctx.shadowOffsetY = 0;
         ctx.fillStyle = solidFillColor;
         drawRuns(ctx, runs, textStartX, 0, 'fill', letterSpacingPx);
+
+      // Optional per-word strikethrough bar
+      if (ws?.strikethrough) {
+        ctx.save();
+        const strikeH = Math.max(3, Math.round(fontSize * 0.075));
+        ctx.fillStyle = solidFillColor;
+        drawRoundedRect(ctx, -textWidth / 2, -strikeH / 2, textWidth, strikeH, strikeH / 2);
+        ctx.fill();
+        ctx.restore();
+      }
         ctx.restore();
 
         ctx.save();
@@ -644,6 +700,16 @@ export function drawStyledCaptionLine(
         ctx.shadowOffsetY = 0;
         ctx.fillStyle = solidFillColor;
         drawRuns(ctx, runs, textStartX, 0, 'fill', letterSpacingPx);
+
+      // Optional per-word strikethrough bar
+      if (ws?.strikethrough) {
+        ctx.save();
+        const strikeH = Math.max(3, Math.round(fontSize * 0.075));
+        ctx.fillStyle = solidFillColor;
+        drawRoundedRect(ctx, -textWidth / 2, -strikeH / 2, textWidth, strikeH, strikeH / 2);
+        ctx.fill();
+        ctx.restore();
+      }
         ctx.restore();
 
         if (shadowEnabled) {
@@ -668,7 +734,7 @@ export function drawStyledCaptionLine(
 
       // Stroke pass first (paint-order: stroke fill)
       if (effectiveStrokeWidth > 0) {
-        ctx.strokeStyle = palette.strokeColor ?? '#000000';
+        ctx.strokeStyle = effectiveStrokeColor;
         ctx.lineWidth = effectiveStrokeWidth * 2;
         drawRuns(ctx, runs, textStartX, 0, 'stroke', letterSpacingPx);
       }
@@ -694,6 +760,16 @@ export function drawStyledCaptionLine(
         ctx.fillStyle = solidFillColor;
       }
       drawRuns(ctx, runs, textStartX, 0, 'fill', letterSpacingPx);
+
+      // Optional per-word strikethrough bar
+      if (ws?.strikethrough) {
+        ctx.save();
+        const strikeH = Math.max(3, Math.round(fontSize * 0.075));
+        ctx.fillStyle = solidFillColor;
+        drawRoundedRect(ctx, -textWidth / 2, -strikeH / 2, textWidth, strikeH, strikeH / 2);
+        ctx.fill();
+        ctx.restore();
+      }
 
       // Hot Letter Type animated cursor bar
       if (state.showCursor) {

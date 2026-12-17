@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, interpolate } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   DEFAULT_LETTER_SPACING_PX,
   DEFAULT_LINE_SPACING,
@@ -86,19 +87,27 @@ const GlowCaptionPreset: React.FC<PresetProps> = ({
         return (
           <span
             key={word.id}
-            style={{
-              fontFamily,
-              fontSize,
-              fontWeight: 700,
-              color: isActive ? highlightColor : textColor,
-              WebkitTextStroke:
-                strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-              paintOrder: 'stroke fill',
-              opacity,
-              display: 'inline-block',
-              textShadow: shadow,
-              transition: 'color 0.1s ease',
-            }}
+            style={applyLegacyWordStyleOverride({
+              word,
+              baseFontFamily: fontFamily,
+              baseFontSize: fontSize,
+              baseStrokeWidth: strokeWidth,
+              baseStrokeColor: strokeColor,
+              sinhalaGuard,
+              baseStyle: {
+                fontFamily,
+                fontSize,
+                fontWeight: 700,
+                color: isActive ? highlightColor : textColor,
+                WebkitTextStroke:
+                  strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                paintOrder: 'stroke fill',
+                opacity,
+                display: 'inline-block',
+                textShadow: shadow,
+                transition: 'color 0.1s ease',
+              },
+            })}
           >
             {word.text}
           </span>

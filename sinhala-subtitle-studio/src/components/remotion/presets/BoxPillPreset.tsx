@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, spring } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   DEFAULT_LETTER_SPACING_PX,
   DEFAULT_LINE_SPACING,
@@ -67,25 +68,33 @@ const BoxPillPreset: React.FC<PresetProps> = ({
         return (
           <span
             key={word.id}
-            style={{
-              fontFamily,
-              fontSize,
-              fontWeight: 700,
-              color: textColor,
-              backgroundColor: isActive ? highlightColor : 'transparent',
-              padding: '0.08em 0.22em',
-              borderRadius: '0.22em',
-              WebkitTextStroke:
-                strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-              paintOrder: 'stroke fill',
-              transform: `scale(${popScale})`,
-              display: 'inline-block',
-              whiteSpace: 'nowrap',
-              textShadow: shadowEnabled
-                ? '0 3px 10px rgba(0,0,0,0.65)'
-                : 'none',
-              boxShadow: isActive ? '0 6px 20px rgba(0,0,0,0.35)' : 'none',
-            }}
+            style={applyLegacyWordStyleOverride({
+              word,
+              baseFontFamily: fontFamily,
+              baseFontSize: fontSize,
+              baseStrokeWidth: strokeWidth,
+              baseStrokeColor: strokeColor,
+              sinhalaGuard,
+              baseStyle: {
+                fontFamily,
+                fontSize,
+                fontWeight: 700,
+                color: textColor,
+                backgroundColor: isActive ? highlightColor : 'transparent',
+                padding: '0.08em 0.22em',
+                borderRadius: '0.22em',
+                WebkitTextStroke:
+                  strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                paintOrder: 'stroke fill',
+                transform: `scale(${popScale})`,
+                display: 'inline-block',
+                whiteSpace: 'nowrap',
+                textShadow: shadowEnabled
+                  ? '0 3px 10px rgba(0,0,0,0.65)'
+                  : 'none',
+                boxShadow: isActive ? '0 6px 20px rgba(0,0,0,0.35)' : 'none',
+              },
+            })}
           >
             {word.text}
           </span>

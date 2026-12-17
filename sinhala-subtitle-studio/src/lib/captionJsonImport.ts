@@ -5,10 +5,12 @@ import {
   type AnimationStyleId,
   type AspectRatioMode,
   type BlockThemeId,
+  type BottomFadeConfig,
   type CaptionLine,
   type CaptionTextAlign,
   type SinhalaFontFamily,
   type WordLayoutMode,
+  type WordStyleOverride,
   type WordToken,
 } from '@/types/caption';
 import type { CaptionStylePreset, TimingMode } from '@/types/captionStyles';
@@ -21,6 +23,7 @@ export interface JsonImportResult {
   aspectRatio?: AspectRatioMode;
   fps?: number;
   durationSec?: number;
+  bottomFade?: BottomFadeConfig;
 }
 
 const VALID_PRESETS = new Set<AnimationPreset>([
@@ -218,6 +221,102 @@ function parseWordsArray(
     } else if (rec.lang === 'si' || rec.lang === 'en') {
       token.language = rec.lang;
     }
+    if (rec.style && typeof rec.style === 'object') {
+      const st = rec.style as Record<string, unknown>;
+      const parsedStyle: WordStyleOverride = {};
+      if (
+        typeof st.preset === 'string' &&
+        VALID_PRESETS.has(st.preset as AnimationPreset)
+      ) {
+        parsedStyle.preset = st.preset as AnimationPreset;
+      }
+      if (typeof st.stylePresetId === 'string' && st.stylePresetId.trim()) {
+        parsedStyle.stylePresetId = st.stylePresetId.trim();
+        const foundPreset = getCaptionPresetById(parsedStyle.stylePresetId);
+        if (foundPreset) parsedStyle.stylePreset = foundPreset;
+      }
+      if (st.stylePreset && typeof st.stylePreset === 'object') {
+        parsedStyle.stylePreset = st.stylePreset as CaptionStylePreset;
+      }
+      if (
+        typeof st.bilingualAnimation === 'string' &&
+        VALID_BILINGUAL_STYLES.has(st.bilingualAnimation as AnimationStyleId)
+      ) {
+        parsedStyle.bilingualAnimation = st.bilingualAnimation as AnimationStyleId;
+      }
+      if (
+        typeof st.blockTheme === 'string' &&
+        VALID_BLOCK_THEMES.has(st.blockTheme as BlockThemeId)
+      ) {
+        parsedStyle.blockTheme = st.blockTheme as BlockThemeId;
+      }
+      if (st.calloutDirection === 'top' || st.calloutDirection === 'bottom') {
+        parsedStyle.calloutDirection = st.calloutDirection;
+      }
+      if (typeof st.lowerThirdBanner === 'boolean') {
+        parsedStyle.lowerThirdBanner = st.lowerThirdBanner;
+      }
+      if (st.timingMode === 'word' || st.timingMode === 'line') {
+        parsedStyle.timingMode = st.timingMode;
+      }
+      if (
+        typeof st.fontFamily === 'string' &&
+        VALID_FONTS.has(st.fontFamily as SinhalaFontFamily)
+      ) {
+        parsedStyle.fontFamily = st.fontFamily as SinhalaFontFamily;
+      }
+      if (typeof st.fontSize === 'number' && Number.isFinite(st.fontSize)) {
+        parsedStyle.fontSize = st.fontSize;
+      }
+      if (typeof st.fontSizeScale === 'number' && Number.isFinite(st.fontSizeScale)) {
+        parsedStyle.fontSizeScale = st.fontSizeScale;
+      }
+      if (typeof st.textColor === 'string' && st.textColor.trim()) {
+        parsedStyle.textColor = st.textColor.trim();
+      }
+      if (typeof st.highlightColor === 'string' && st.highlightColor.trim()) {
+        parsedStyle.highlightColor = st.highlightColor.trim();
+      }
+      if (typeof st.bgColor === 'string' && st.bgColor.trim()) {
+        parsedStyle.bgColor = st.bgColor.trim();
+      }
+      if (
+        typeof st.backgroundOpacity === 'number' &&
+        Number.isFinite(st.backgroundOpacity)
+      ) {
+        parsedStyle.backgroundOpacity = st.backgroundOpacity;
+      }
+      if (typeof st.bgRadiusPx === 'number' && Number.isFinite(st.bgRadiusPx)) {
+        parsedStyle.bgRadiusPx = st.bgRadiusPx;
+      }
+      if (st.fontWeight === 400 || st.fontWeight === 700 || st.fontWeight === 900) {
+        parsedStyle.fontWeight = st.fontWeight;
+      }
+      if (typeof st.italic === 'boolean') {
+        parsedStyle.italic = st.italic;
+      }
+      if (typeof st.tiltAngle === 'number' && Number.isFinite(st.tiltAngle)) {
+        parsedStyle.tiltAngle = st.tiltAngle;
+      }
+      if (typeof st.strokeColor === 'string' && st.strokeColor.trim()) {
+        parsedStyle.strokeColor = st.strokeColor.trim();
+      }
+      if (typeof st.strokeWidth === 'number' && Number.isFinite(st.strokeWidth)) {
+        parsedStyle.strokeWidth = st.strokeWidth;
+      }
+      if (typeof st.shadowEnabled === 'boolean') {
+        parsedStyle.shadowEnabled = st.shadowEnabled;
+      }
+      if (typeof st.letterSpacing === 'number' && Number.isFinite(st.letterSpacing)) {
+        parsedStyle.letterSpacing = st.letterSpacing;
+      }
+      if (typeof st.strikethrough === 'boolean') {
+        parsedStyle.strikethrough = st.strikethrough;
+      }
+      if (Object.keys(parsedStyle).length > 0) {
+        token.style = parsedStyle;
+      }
+    }
     tokens.push(token);
   });
 
@@ -252,6 +351,7 @@ export function parseJsonToCaptionLines(jsonText: string): JsonImportResult {
   let aspectRatio: AspectRatioMode | undefined;
   let fps: number | undefined;
   let durationSec: number | undefined;
+  let bottomFade: BottomFadeConfig | undefined;
 
   if (Array.isArray(parsed)) {
     rawList = parsed;
@@ -271,6 +371,28 @@ export function parseJsonToCaptionLines(jsonText: string): JsonImportResult {
     }
     if (typeof root.durationSec === 'number' && root.durationSec > 0) {
       durationSec = root.durationSec;
+    }
+    if (root.bottomFade && typeof root.bottomFade === 'object') {
+      const bf = root.bottomFade as Record<string, unknown>;
+      const rawRanges = Array.isArray(bf.ranges)
+        ? bf.ranges
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+            .map((r, rIdx) => ({
+              id: asString(r.id, `fade-import-${rIdx}`),
+              startSec: Math.max(0, asNumber(r.startSec, 0)),
+              endSec: Math.max(0.2, asNumber(r.endSec, 2)),
+            }))
+        : undefined;
+      bottomFade = {
+        enabled: Boolean(bf.enabled),
+        color: asString(bf.color, '#FFFFFF'),
+        heightPercent: asNumber(bf.heightPercent, 50),
+        opacity: asNumber(bf.opacity, 0.92),
+        ...(rawRanges && rawRanges.length > 0 ? { ranges: rawRanges } : {}),
+        ...(typeof bf.transitionSec === 'number' && Number.isFinite(bf.transitionSec)
+          ? { transitionSec: Math.max(0, bf.transitionSec) }
+          : {}),
+      };
     }
 
     const candidateList =
@@ -438,5 +560,5 @@ export function parseJsonToCaptionLines(jsonText: string): JsonImportResult {
     );
   }
 
-  return { lines, title, aspectRatio, fps, durationSec };
+  return { lines, title, aspectRatio, fps, durationSec, bottomFade };
 }

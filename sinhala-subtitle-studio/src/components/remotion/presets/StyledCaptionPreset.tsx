@@ -18,6 +18,10 @@ import {
   resolveKeyWordIds,
   splitLanguageRuns,
 } from '@/lib/sinhalaTextUtils';
+import {
+  getCustomWordBoxPadding,
+  resolveWordFontSize,
+} from '@/lib/wordStyleUtils';
 import { alignToJustify, DEFAULT_WORD_SPACING_EM } from './presetTypes';
 
 interface StyledCaptionPresetProps {
@@ -282,20 +286,32 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
 
     if (!state.visible) return null;
 
-    const wordFontSize = state.isKeyWord
+    const ws = word.style;
+    const baseWordFontSize = state.isKeyWord
       ? Math.round(baseFontSize * typography.keyWordScale)
       : baseFontSize;
+    const wordFontSize = resolveWordFontSize(word, baseWordFontSize);
+    const effectiveSinhalaFont = ws?.fontFamily ?? typography.sinhalaFont;
+    const effectiveFontWeight = ws?.fontWeight ?? typography.fontWeight;
+    const effectiveItalic =
+      ws?.italic !== undefined ? ws.italic : Boolean(typography.italic);
 
-    const hasActivePillBox = isSliding && Boolean(palette.boxColor) && state.isActive;
+    const hasCustomWordBg = Boolean(ws?.bgColor);
+    const hasActivePillBox =
+      hasCustomWordBg || (isSliding && Boolean(palette.boxColor) && state.isActive);
+    const activePillBgColor = ws?.bgColor ?? palette.boxColor;
     const hasActiveUnderline =
       isSliding && Boolean(palette.underlineColor) && state.isActive;
     const hasMarkerSwipe =
       isMarker && Boolean(palette.boxColor) && state.markerSwipeProgress > 0.01;
 
-    // Resolve fill color / gradient
+    // Resolve fill color / gradient (explicit per-word textColor takes top priority)
     const useKeyGradient =
-      Boolean(palette.keyWordGradient) && (state.isKeyWord || state.isActive);
-    const useTextGradient = !useKeyGradient && Boolean(palette.textGradient);
+      !ws?.textColor &&
+      Boolean(palette.keyWordGradient) &&
+      (state.isKeyWord || state.isActive);
+    const useTextGradient =
+      !ws?.textColor && !useKeyGradient && Boolean(palette.textGradient);
     const gradientStops = useKeyGradient
       ? palette.keyWordGradient!
       : useTextGradient
@@ -303,20 +319,26 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
         : null;
 
     const solidFillColor =
-      state.isActive && palette.spokenWordColor
+      ws?.textColor ??
+      (state.isActive && palette.spokenWordColor
         ? state.isKeyWord && palette.keyWordColor && !hasActivePillBox
           ? palette.keyWordColor
           : palette.spokenWordColor
         : state.isKeyWord && palette.keyWordColor && !isSliding
           ? palette.keyWordColor
-          : palette.textColor;
+          : palette.textColor);
 
     const hasLightWordBox =
       hasActivePillBox && isDarkHexColor(solidFillColor);
 
-    const effectiveStrokeWidth = hasLightWordBox ? 0 : strokeWidthPx;
+    const effectiveStrokeWidth =
+      hasLightWordBox || (hasCustomWordBg && !ws?.strokeColor)
+        ? 0
+        : strokeWidthPx;
+    const effectiveStrokeColor = ws?.strokeColor ?? palette.strokeColor ?? '#000000';
 
     const addShine =
+      !ws?.textColor &&
       (motion.ambient === 'chrome-shine' || motion.ambient === 'overlay-shine') &&
       (state.isKeyWord || state.isActive);
 
@@ -340,20 +362,34 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
       shadowEnabled,
     });
 
-    const wordPadX =
-      isSliding && palette.boxColor
+    const customBoxPad = hasCustomWordBg
+      ? getCustomWordBoxPadding(
+          word,
+          wordFontSize,
+          effectiveSinhalaFont,
+          scale,
+          sinhalaGuard
+        )
+      : null;
+
+    const wordPadX = customBoxPad
+      ? customBoxPad.padX
+      : isSliding && palette.boxColor
         ? Math.round((palette.boxPaddingXPx ?? 14) * scale)
         : isMarker
           ? Math.round((palette.boxPaddingXPx ?? 12) * scale)
           : 0;
     // Enforce >= 0.25 * fontSize vertical padding headroom for Sinhala vowel signs
-    const wordPadY =
-      (isSliding && palette.boxColor) || isMarker
+    const wordPadTop = customBoxPad
+      ? customBoxPad.padTop
+      : (isSliding && palette.boxColor) || isMarker
         ? Math.max(
             Math.round((palette.boxPaddingYPx ?? 8) * scale),
             Math.ceil(wordFontSize * 0.25)
           )
         : Math.ceil(wordFontSize * 0.14);
+    const wordPadBottom = customBoxPad ? customBoxPad.padBottom : wordPadTop;
+    const wordPadY = wordPadTop;
 
     // Wipe clip-path with generous vertical headroom so tall Sinhala diacritics never clip
     const clipPath =
@@ -361,6 +397,7 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
         ? `inset(-35% ${Math.round((1 - state.wipeProgress) * 100)}% -35% -10%)`
         : undefined;
 
+    const totalRotateDeg = state.rotateDeg + (ws?.tiltAngle ?? 0);
     const transformParts: string[] = [];
     if (state.translateX !== 0 || state.translateY !== 0) {
       transformParts.push(
@@ -370,8 +407,8 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
     if (state.scale !== 1) {
       transformParts.push(`scale(${state.scale.toFixed(3)})`);
     }
-    if (state.rotateDeg !== 0) {
-      transformParts.push(`rotate(${state.rotateDeg.toFixed(2)}deg)`);
+    if (Math.abs(totalRotateDeg) > 0.01) {
+      transformParts.push(`rotate(${totalRotateDeg.toFixed(2)}deg)`);
     }
 
     const showColorSplit = motion.ambient === 'color-split';
@@ -382,13 +419,17 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
 
     const commonTextStyle: React.CSSProperties = {
       fontSize: wordFontSize,
-      fontWeight: typography.fontWeight,
-      fontStyle: typography.italic ? 'italic' : 'normal',
+      fontWeight: effectiveFontWeight,
+      fontStyle: effectiveItalic ? 'italic' : 'normal',
       lineHeight: safeLineHeight,
       letterSpacing:
         effectiveWordLetterSpacing !== 0
           ? `${effectiveWordLetterSpacing}px`
           : undefined,
+      textDecoration: ws?.strikethrough ? 'line-through' : undefined,
+      textDecorationThickness: ws?.strikethrough
+        ? `${Math.max(3, Math.round(wordFontSize * 0.075))}px`
+        : undefined,
       whiteSpace: 'nowrap',
       position: 'relative',
       zIndex: 2,
@@ -396,6 +437,7 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
 
     const pillBorderStyle =
       hasActivePillBox &&
+      !hasCustomWordBg &&
       palette.boxBorderColor &&
       (palette.boxBorderWidthPx ?? 0) > 0
         ? `${Math.max(1, Math.round((palette.boxBorderWidthPx ?? 1) * scale))}px solid ${palette.boxBorderColor}`
@@ -410,19 +452,20 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
           alignItems: 'center',
           paddingLeft: wordPadX,
           paddingRight: wordPadX,
-          paddingTop: wordPadY,
-          paddingBottom: wordPadY,
+          paddingTop: wordPadTop,
+          paddingBottom: wordPadBottom,
           opacity: state.opacity,
           transform:
             transformParts.length > 0 ? transformParts.join(' ') : undefined,
           filter:
             state.blurPx > 0.2 ? `blur(${state.blurPx.toFixed(1)}px)` : undefined,
           clipPath,
-          borderRadius:
-            hasActivePillBox && palette.boxRadiusPx !== undefined
+          borderRadius: hasCustomWordBg
+            ? `${customBoxPad?.radiusPx ?? Math.round(12 * scale)}px`
+            : hasActivePillBox && palette.boxRadiusPx !== undefined
               ? `${Math.round(palette.boxRadiusPx * scale)}px`
               : undefined,
-          backgroundColor: hasActivePillBox ? palette.boxColor : undefined,
+          backgroundColor: hasActivePillBox ? activePillBgColor : undefined,
           border: pillBorderStyle,
           boxShadow:
             hasActivePillBox && shadowEnabled
@@ -487,7 +530,7 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
             >
               <DualFontWordText
                 text={state.displayText}
-                sinhalaFont={typography.sinhalaFont}
+                sinhalaFont={effectiveSinhalaFont}
                 englishFont={typography.englishFont}
                 uppercaseEnglish={typography.uppercaseEnglish}
               />
@@ -508,7 +551,7 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
             >
               <DualFontWordText
                 text={state.displayText}
-                sinhalaFont={typography.sinhalaFont}
+                sinhalaFont={effectiveSinhalaFont}
                 englishFont={typography.englishFont}
                 uppercaseEnglish={typography.uppercaseEnglish}
               />
@@ -528,7 +571,7 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
               color: 'transparent',
               WebkitTextStroke:
                 effectiveStrokeWidth > 0
-                  ? `${(effectiveStrokeWidth * 1.2).toFixed(1)}px ${palette.strokeColor ?? '#000000'}`
+                  ? `${(effectiveStrokeWidth * 1.2).toFixed(1)}px ${effectiveStrokeColor}`
                   : undefined,
               textShadow,
               zIndex: 1,
@@ -554,7 +597,7 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
             backgroundClip: gradientCss ? 'text' : undefined,
             WebkitTextStroke:
               !gradientCss && effectiveStrokeWidth > 0
-                ? `${effectiveStrokeWidth.toFixed(1)}px ${palette.strokeColor ?? '#000000'}`
+                ? `${effectiveStrokeWidth.toFixed(1)}px ${effectiveStrokeColor}`
                 : undefined,
             paintOrder: 'stroke fill',
             textShadow: gradientCss ? undefined : textShadow,
@@ -562,7 +605,7 @@ const StyledCaptionPreset: React.FC<StyledCaptionPresetProps> = ({
         >
           <DualFontWordText
             text={state.displayText}
-            sinhalaFont={typography.sinhalaFont}
+            sinhalaFont={effectiveSinhalaFont}
             englishFont={typography.englishFont}
             uppercaseEnglish={typography.uppercaseEnglish}
           />

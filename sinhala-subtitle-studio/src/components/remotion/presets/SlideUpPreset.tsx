@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, interpolate, Easing } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   DEFAULT_LETTER_SPACING_PX,
   DEFAULT_LINE_SPACING,
@@ -68,21 +69,29 @@ const SlideUpPreset: React.FC<PresetProps> = ({
         return (
           <span
             key={word.id}
-            style={{
-              fontFamily,
-              fontSize,
-              fontWeight: 700,
-              color: isActive ? highlightColor : textColor,
-              WebkitTextStroke:
-                strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-              paintOrder: 'stroke fill',
-              opacity: progress,
-              transform: `translateY(${translateY}px)`,
-              display: 'inline-block',
-              textShadow: shadowEnabled
-                ? '0 3px 10px rgba(0,0,0,0.65)'
-                : 'none',
-            }}
+            style={applyLegacyWordStyleOverride({
+              word,
+              baseFontFamily: fontFamily,
+              baseFontSize: fontSize,
+              baseStrokeWidth: strokeWidth,
+              baseStrokeColor: strokeColor,
+              sinhalaGuard,
+              baseStyle: {
+                fontFamily,
+                fontSize,
+                fontWeight: 700,
+                color: isActive ? highlightColor : textColor,
+                WebkitTextStroke:
+                  strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                paintOrder: 'stroke fill',
+                opacity: progress,
+                transform: `translateY(${translateY}px)`,
+                display: 'inline-block',
+                textShadow: shadowEnabled
+                  ? '0 3px 10px rgba(0,0,0,0.65)'
+                  : 'none',
+              },
+            })}
           >
             {word.text}
           </span>

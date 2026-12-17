@@ -15,12 +15,15 @@ import {
   FileText,
   FileJson,
   Strikethrough,
+  Minus,
+  Paintbrush,
 } from 'lucide-react';
 import {
   BILINGUAL_ANIMATION_STYLES,
   type CaptionLine,
   type VideoProject,
 } from '@/types/caption';
+import { hasCustomWordStyle } from '@/lib/wordStyleUtils';
 import { getCaptionPresetById } from '@/data/captionPresets';
 import {
   singlishToSinhala,
@@ -34,6 +37,7 @@ import {
 interface SubtitleEditorPaneProps {
   project: VideoProject;
   selectedLineIds: string[];
+  selectedWordIds: string[];
   uploadedFile: File | null;
   singlishEnabled: boolean;
   splitLevel: CaptionSplitLevel;
@@ -44,7 +48,10 @@ interface SubtitleEditorPaneProps {
   onToggleLineSelection: (id: string) => void;
   onSelectAllLines: () => void;
   onClearSelection: () => void;
+  onSelectWordInLine: (lineId: string, wordId: string, multi?: boolean) => void;
+  onClearWordSelection: () => void;
   onChangeSplitLevel: (level: CaptionSplitLevel) => void;
+  onResizeLineWordCount: (lineId: string, targetWords: number) => void;
   onUpdateProject: (updater: (prev: VideoProject) => VideoProject) => void;
   onToggleSinglish: () => void;
   onTranscribeFile: (file: File) => void;
@@ -56,6 +63,7 @@ interface SubtitleEditorPaneProps {
 const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
   project,
   selectedLineIds,
+  selectedWordIds,
   uploadedFile,
   singlishEnabled,
   splitLevel,
@@ -66,7 +74,10 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
   onToggleLineSelection,
   onSelectAllLines,
   onClearSelection,
+  onSelectWordInLine,
+  onClearWordSelection,
   onChangeSplitLevel,
+  onResizeLineWordCount,
   onUpdateProject,
   onToggleSinglish,
   onTranscribeFile,
@@ -83,6 +94,13 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
   const totalLines = project.lines.length;
   const selectedCount = selectedLineIds.length;
   const allSelected = totalLines > 0 && selectedCount === totalLines;
+  const singleSelectedLine =
+    selectedCount === 1
+      ? (project.lines.find((l) => l.id === selectedLineIds[0]) ?? null)
+      : null;
+  const activeSplitDisplayCount = singleSelectedLine
+    ? singleSelectedLine.words.length
+    : splitLevel;
 
   const addLine = useCallback(() => {
     const lastLine = project.lines[project.lines.length - 1];
@@ -171,6 +189,7 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
             ...w,
             ...(l.words[idx]?.isKeyWord ? { isKeyWord: true } : {}),
             ...(l.words[idx]?.strikethrough ? { strikethrough: true } : {}),
+            ...(l.words[idx]?.style ? { style: l.words[idx].style } : {}),
           }));
           return updated;
         }),
@@ -191,11 +210,19 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
           const prevStruckTexts = new Set(
             l.words.filter((w) => w.strikethrough).map((w) => w.text)
           );
+          const prevStyleByText = new Map(
+            l.words
+              .filter((w) => Boolean(w.style))
+              .map((w) => [w.text, w.style!] as const)
+          );
           const words = textToWordTokens(l.id, newText, l.startSec, l.endSec).map(
             (w) => ({
               ...w,
               ...(prevStarredTexts.has(w.text) ? { isKeyWord: true } : {}),
               ...(prevStruckTexts.has(w.text) ? { strikethrough: true } : {}),
+              ...(prevStyleByText.has(w.text)
+                ? { style: prevStyleByText.get(w.text) }
+                : {}),
             })
           );
           return { ...l, words };
@@ -397,29 +424,34 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
         />
       </div>
 
-      {/* Subtitle Separation Level (Words per line) */}
+      {/* Subtitle Separation Level (Words per line — applies to Selected Line(s) or All) */}
       <div className="border-b border-[#2a2a3e] bg-[#14141e] px-3 py-2">
         <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#a0a0b8]">
           <span className="flex items-center gap-1 font-medium">
             <SplitSquareHorizontal size={12} className="text-[#8b7ef8]" />
             Words / Line
           </span>
-          <span className="text-[10px] text-[#c7c0ff]">
-            {
-              CAPTION_SPLIT_LEVELS.find((l) => l.maxWords === splitLevel)
-                ?.label
-            }
+          <span className="rounded bg-[#24243a] px-1.5 py-0.5 text-[10px] font-medium text-[#c7c0ff]">
+            {singleSelectedLine
+              ? `This Line (${singleSelectedLine.words.length}w)`
+              : selectedCount > 1 && !allSelected
+                ? `${selectedCount} Selected`
+                : `All Lines (${splitLevel}w)`}
           </span>
         </div>
-        <div className="grid grid-cols-5 gap-1">
+        <div className="grid grid-cols-6 gap-1">
           {CAPTION_SPLIT_LEVELS.map((opt) => (
             <button
               key={opt.maxWords}
               type="button"
-              title={opt.description}
+              title={
+                singleSelectedLine
+                  ? `Set selected line only to ${opt.maxWords} ${opt.maxWords === 1 ? 'word' : 'words'}`
+                  : opt.description
+              }
               onClick={() => onChangeSplitLevel(opt.maxWords)}
               className={`rounded-md py-1 text-xs font-semibold transition-colors ${
-                splitLevel === opt.maxWords
+                activeSplitDisplayCount === opt.maxWords
                   ? 'bg-[#6c5ce7] text-white'
                   : 'bg-[#24243a] text-[#a0a0b8] hover:bg-[#2f2f4d] hover:text-white'
               }`}
@@ -671,37 +703,137 @@ const SubtitleEditorPane: React.FC<SubtitleEditorPaneProps> = ({
                 </div>
               )}
 
-              {/* Key Word Star Override Chips (visible on single selected line) */}
+              {/* Per-Line Word Count + Key Word & Strike Controls (visible on single selected line) */}
               {isSingleSelected && line.words.length > 0 && (
                 <div
-                  className="mt-2 flex flex-wrap items-center gap-1 border-t border-[#2a2a3e]/70 pt-1.5"
+                  className="mt-2 space-y-1.5 border-t border-[#2a2a3e]/70 pt-1.5"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <span className="text-[9px] uppercase tracking-wider text-[#6d6d8a]">
-                    Key Word:
-                  </span>
-                  {line.words.map((w) => (
-                    <button
-                      key={w.id}
-                      type="button"
-                      onClick={() => toggleWordKeyStar(line.id, w.id)}
-                      title="Star word for emphasis (scale, gradient & glow)"
-                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] transition-colors ${
-                        w.isKeyWord
-                          ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/50'
-                          : 'bg-[#14141e] text-[#a0a0b8] hover:bg-[#2a2a42] hover:text-white'
-                      }`}
-                      style={{ fontFamily: line.fontFamily }}
-                    >
-                      <Star
-                        size={9}
-                        className={w.isKeyWord ? 'fill-amber-300 text-amber-300' : ''}
-                      />
-                      <span>{w.text}</span>
-                    </button>
-                  ))}
+                  {/* Individual Line Word Count Stepper */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[9px] uppercase tracking-wider text-[#8e8ea8]">
+                      Line Word Count
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={line.words.length <= 1}
+                        onClick={() =>
+                          onResizeLineWordCount(
+                            line.id,
+                            Math.max(1, line.words.length - 1)
+                          )
+                        }
+                        title="Decrease word count of this line only"
+                        className="rounded bg-[#14141e] p-0.5 text-[#c7c0ff] hover:bg-[#6c5ce7] hover:text-white disabled:opacity-35"
+                      >
+                        <Minus size={11} />
+                      </button>
+                      <span className="min-w-[2.2rem] text-center font-mono text-[10px] font-semibold text-white">
+                        {line.words.length}w
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onResizeLineWordCount(line.id, line.words.length + 1)
+                        }
+                        title="Increase word count of this line only (pulls next word)"
+                        className="rounded bg-[#14141e] p-0.5 text-[#c7c0ff] hover:bg-[#6c5ce7] hover:text-white"
+                      >
+                        <Plus size={11} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Interactive Word Selector for Word-Level Styling in Inspector */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1 text-[9px] uppercase tracking-wider text-[#f472b6]">
+                        <Paintbrush size={9} />
+                        Style Word:
+                      </span>
+                      {selectedWordIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearWordSelection}
+                          className="text-[9px] text-[#a0a0b8] hover:text-white hover:underline"
+                        >
+                          Whole Line
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {line.words.map((w) => {
+                        const isWordPicked = selectedWordIds.includes(w.id);
+                        const hasStyle = hasCustomWordStyle(w);
+                        const badgeColor = w.style?.bgColor ?? w.style?.textColor;
+                        return (
+                          <button
+                            key={`${w.id}-style-pick`}
+                            type="button"
+                            onClick={(e) =>
+                              onSelectWordInLine(
+                                line.id,
+                                w.id,
+                                e.shiftKey || e.metaKey || e.ctrlKey
+                              )
+                            }
+                            title="Click to style this word in the Style Inspector (Shift+click for multiple)"
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-all ${
+                              isWordPicked
+                                ? 'bg-[#ec4899]/25 text-white ring-1 ring-[#f472b6]'
+                                : hasStyle
+                                  ? 'bg-[#2a2244] text-white ring-1 ring-[#6c5ce7]/60 hover:ring-[#f472b6]'
+                                  : 'bg-[#14141e] text-[#c0c0d8] hover:bg-[#2a2a42] hover:text-white'
+                            }`}
+                            style={{
+                              fontFamily: w.style?.fontFamily ?? line.fontFamily,
+                            }}
+                          >
+                            {hasStyle && (
+                              <span
+                                className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: badgeColor ?? '#f472b6',
+                                }}
+                              />
+                            )}
+                            <span>{w.text}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[9px] uppercase tracking-wider text-[#6d6d8a]">
+                      Key Word:
+                    </span>
+                    {line.words.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => toggleWordKeyStar(line.id, w.id)}
+                        title="Star word for emphasis (scale, gradient & glow)"
+                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                          w.isKeyWord
+                            ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/50'
+                            : 'bg-[#14141e] text-[#a0a0b8] hover:bg-[#2a2a42] hover:text-white'
+                        }`}
+                        style={{ fontFamily: line.fontFamily }}
+                      >
+                        <Star
+                          size={9}
+                          className={
+                            w.isKeyWord ? 'fill-amber-300 text-amber-300' : ''
+                          }
+                        />
+                        <span>{w.text}</span>
+                      </button>
+                    ))}
+                  </div>
                   {line.bilingualAnimation === 'strikethrough_cancel' && (
-                    <div className="mt-1 flex w-full flex-wrap items-center gap-1 pt-1">
+                    <div className="flex w-full flex-wrap items-center gap-1 pt-0.5">
                       <span className="text-[9px] uppercase tracking-wider text-[#e56b73]">
                         Strike:
                       </span>

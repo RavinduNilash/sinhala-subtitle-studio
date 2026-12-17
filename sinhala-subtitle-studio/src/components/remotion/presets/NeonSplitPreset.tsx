@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useCurrentFrame, useVideoConfig, spring, interpolate } from 'remotion';
+import { applyLegacyWordStyleOverride } from '@/lib/wordStyleUtils';
 import {
   alignToJustify,
   DEFAULT_LETTER_SPACING_PX,
@@ -110,20 +111,28 @@ const NeonSplitPreset: React.FC<PresetProps> = ({
             return (
               <span
                 key={word.id}
-                style={{
-                  fontFamily: stackFont,
-                  fontSize: topFontSize,
-                  fontWeight: 800,
-                  color: textColor,
-                  WebkitTextStroke:
-                    strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-                  paintOrder: 'stroke fill',
-                  display: 'inline-block',
-                  transform: `scale(${pop})`,
-                  textShadow: shadowEnabled
-                    ? '0 4px 16px rgba(0,0,0,0.65), 0 1px 4px rgba(0,0,0,0.45)'
-                    : 'none',
-                }}
+                style={applyLegacyWordStyleOverride({
+                  word,
+                  baseFontFamily: fontFamily,
+                  baseFontSize: topFontSize,
+                  baseStrokeWidth: strokeWidth,
+                  baseStrokeColor: strokeColor,
+                  sinhalaGuard,
+                  baseStyle: {
+                    fontFamily: stackFont,
+                    fontSize: topFontSize,
+                    fontWeight: 800,
+                    color: textColor,
+                    WebkitTextStroke:
+                      strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                    paintOrder: 'stroke fill',
+                    display: 'inline-block',
+                    transform: `scale(${pop})`,
+                    textShadow: shadowEnabled
+                      ? '0 4px 16px rgba(0,0,0,0.65), 0 1px 4px rgba(0,0,0,0.45)'
+                      : 'none',
+                  },
+                })}
               >
                 {word.text}
               </span>
@@ -176,19 +185,27 @@ const NeonSplitPreset: React.FC<PresetProps> = ({
             return (
               <span
                 key={word.id}
-                style={{
-                  fontFamily: stackFont,
-                  fontSize: accentFontSize,
-                  fontWeight: 800,
-                  fontStyle: 'normal',
-                  color: highlightColor,
-                  WebkitTextStroke:
-                    strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
-                  paintOrder: 'stroke fill',
-                  display: 'inline-block',
-                  transform: `scale(${pop}) skewX(-9deg)`,
-                  textShadow: `${darkEdge}${softNeonHalo}`,
-                }}
+                style={applyLegacyWordStyleOverride({
+                  word,
+                  baseFontFamily: fontFamily,
+                  baseFontSize: accentFontSize,
+                  baseStrokeWidth: strokeWidth,
+                  baseStrokeColor: strokeColor,
+                  sinhalaGuard,
+                  baseStyle: {
+                    fontFamily: stackFont,
+                    fontSize: accentFontSize,
+                    fontWeight: 800,
+                    fontStyle: 'normal',
+                    color: highlightColor,
+                    WebkitTextStroke:
+                      strokeWidth > 0 ? `${strokeWidth}px ${strokeColor}` : 'none',
+                    paintOrder: 'stroke fill',
+                    display: 'inline-block',
+                    transform: `scale(${pop}) skewX(-9deg)`,
+                    textShadow: `${darkEdge}${softNeonHalo}`,
+                  },
+                })}
               >
                 {word.text}
               </span>

@@ -13,6 +13,7 @@ import {
   containsSinhala,
   splitLanguageRuns,
 } from '@/lib/sinhalaTextUtils';
+import { resolveWordFontSize } from '@/lib/wordStyleUtils';
 import { alignToJustify, DEFAULT_WORD_SPACING_EM } from './presetTypes';
 
 interface BilingualAnimationPresetProps {
@@ -145,12 +146,20 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
   const renderToken = (word: WordToken, idx: number, tState: BilingualTokenFrameState) => {
     if (!tState.visible) return null;
 
+    const ws = word.style;
+    const tokenFontSize = resolveWordFontSize(word, fontSize);
+    const tokenSinhalaFont = ws?.fontFamily ?? line.fontFamily;
+    const tokenWeight = ws?.fontWeight ?? 800;
+    const tokenBlockWeight = ws?.fontWeight ?? 900;
+    const tokenItalic = ws?.italic ? 'italic' : 'normal';
+    const tokenStrokeColor = ws?.strokeColor ?? line.strokeColor;
+
     const tokenPadTop = Math.ceil(
-      fontSize *
+      tokenFontSize *
         (tState.isSinhala && sinhalaGuard ? lineState.fontMetrics.padTopEm : 0.12)
     );
     const tokenPadBottom = Math.ceil(
-      fontSize *
+      tokenFontSize *
         (tState.isSinhala && sinhalaGuard ? lineState.fontMetrics.padBottomEm : 0.1)
     );
 
@@ -174,7 +183,8 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
 
     // 1. STRIKETHROUGH CANCEL
     if (animation === 'strikethrough_cancel') {
-      const strikeH = Math.max(4, Math.round(fontSize * 0.08));
+      const strikeH = Math.max(4, Math.round(tokenFontSize * 0.08));
+      const hasCustomBg = Boolean(ws?.bgColor);
       return (
         <span
           key={word.id}
@@ -183,29 +193,39 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
             position: 'relative',
             display: 'inline-flex',
             alignItems: 'center',
-            fontSize,
-            fontWeight: 800,
+            fontSize: tokenFontSize,
+            fontWeight: tokenWeight,
+            fontStyle: tokenItalic,
             lineHeight: safeLineHeight,
             color: tState.barTextColor,
+            backgroundColor: ws?.bgColor,
+            borderRadius: hasCustomBg
+              ? Math.round((ws?.bgRadiusPx ?? 12) * scale)
+              : undefined,
             opacity: tState.opacity,
             transform: transforms.length ? transforms.join(' ') : undefined,
             paddingTop: tokenPadTop,
             paddingBottom: tokenPadBottom,
-            paddingLeft: Math.round(fontSize * 0.1),
-            paddingRight: Math.round(fontSize * 0.1),
+            paddingLeft: hasCustomBg
+              ? Math.round(tokenFontSize * 0.28)
+              : Math.round(tokenFontSize * 0.1),
+            paddingRight: hasCustomBg
+              ? Math.round(tokenFontSize * 0.28)
+              : Math.round(tokenFontSize * 0.1),
             WebkitTextStroke:
-              strokeWidthPx > 0
-                ? `${strokeWidthPx.toFixed(1)}px ${line.strokeColor}`
+              !hasCustomBg && strokeWidthPx > 0
+                ? `${strokeWidthPx.toFixed(1)}px ${tokenStrokeColor}`
                 : undefined,
             paintOrder: 'stroke fill',
-            textShadow: shadowEnabled
-              ? `0 ${Math.round(4 * scale)}px ${Math.round(14 * scale)}px rgba(0,0,0,0.75)`
-              : undefined,
+            textShadow:
+              !hasCustomBg && shadowEnabled
+                ? `0 ${Math.round(4 * scale)}px ${Math.round(14 * scale)}px rgba(0,0,0,0.75)`
+                : undefined,
           }}
         >
           <BilingualTokenText
             text={word.text}
-            sinhalaFont={line.fontFamily}
+            sinhalaFont={tokenSinhalaFont}
             englishFont={englishFont}
             uppercaseEnglish={false}
             sinhalaGuard={sinhalaGuard}
@@ -237,8 +257,10 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
 
     // 2. PILL HIGHLIGHT POP
     if (animation === 'pill_highlight') {
-      const hasPill = Boolean(tState.barBgColor) && tState.pillScaleX > 0.01;
-      const pillRadius = Math.round(12 * scale);
+      const hasCustomBg = Boolean(ws?.bgColor);
+      const hasPill =
+        hasCustomBg || (Boolean(tState.barBgColor) && tState.pillScaleX > 0.01);
+      const pillRadius = Math.round((ws?.bgRadiusPx ?? 12) * scale);
       return (
         <span
           key={word.id}
@@ -247,16 +269,17 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
             position: 'relative',
             display: 'inline-flex',
             alignItems: 'center',
-            fontSize,
-            fontWeight: 800,
+            fontSize: tokenFontSize,
+            fontWeight: tokenWeight,
+            fontStyle: tokenItalic,
             lineHeight: safeLineHeight,
             color: tState.barTextColor,
             opacity: tState.opacity,
             transform: transforms.length ? transforms.join(' ') : undefined,
             paddingTop: Math.max(tokenPadTop, Math.round(8 * scale)),
             paddingBottom: Math.max(tokenPadBottom, Math.round(8 * scale)),
-            paddingLeft: Math.round(fontSize * 0.28),
-            paddingRight: Math.round(fontSize * 0.28),
+            paddingLeft: Math.round(tokenFontSize * 0.28),
+            paddingRight: Math.round(tokenFontSize * 0.28),
           }}
         >
           {hasPill && (
@@ -266,9 +289,11 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
                 position: 'absolute',
                 inset: 0,
                 borderRadius: pillRadius,
-                background: `linear-gradient(135deg, ${tState.barBgColor}, ${tState.barBgColor}e6)`,
+                background: `linear-gradient(135deg, ${ws?.bgColor ?? tState.barBgColor}, ${ws?.bgColor ?? tState.barBgColor}e6)`,
                 transformOrigin: 'center center',
-                transform: `scaleX(${tState.pillScaleX.toFixed(3)}) scale(${tState.pillScale.toFixed(3)})`,
+                transform: hasCustomBg
+                  ? undefined
+                  : `scaleX(${tState.pillScaleX.toFixed(3)}) scale(${tState.pillScale.toFixed(3)})`,
                 boxShadow: shadowEnabled
                   ? `0 ${Math.round(6 * scale)}px ${Math.round(18 * scale)}px rgba(0,0,0,0.45)`
                   : undefined,
@@ -280,9 +305,10 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
             style={{
               position: 'relative',
               zIndex: 2,
+              textDecoration: ws?.strikethrough ? 'line-through' : undefined,
               WebkitTextStroke:
                 !hasPill && strokeWidthPx > 0
-                  ? `${strokeWidthPx.toFixed(1)}px ${line.strokeColor}`
+                  ? `${strokeWidthPx.toFixed(1)}px ${tokenStrokeColor}`
                   : undefined,
               paintOrder: 'stroke fill',
               textShadow:
@@ -293,7 +319,7 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
           >
             <BilingualTokenText
               text={word.text}
-              sinhalaFont={line.fontFamily}
+              sinhalaFont={tokenSinhalaFont}
               englishFont={englishFont}
               uppercaseEnglish={false}
               sinhalaGuard={sinhalaGuard}
@@ -314,18 +340,20 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            fontSize,
-            fontWeight: 800,
+            fontSize: tokenFontSize,
+            fontWeight: tokenWeight,
+            fontStyle: tokenItalic,
             lineHeight: safeLineHeight,
             color: tState.barTextColor,
             backgroundColor: tState.barBgColor ?? palette.primaryBg,
-            borderRadius: Math.round(12 * scale),
+            borderRadius: Math.round((ws?.bgRadiusPx ?? 12) * scale),
             paddingTop: Math.max(tokenPadTop, Math.round(10 * scale)),
             paddingBottom: Math.max(tokenPadBottom, Math.round(10 * scale)),
             paddingLeft: padXPx,
             paddingRight: padXPx,
             opacity: tState.opacity,
             transform: transforms.length ? transforms.join(' ') : undefined,
+            textDecoration: ws?.strikethrough ? 'line-through' : undefined,
             clipPath:
               rightInset > 0 ? `inset(-32% ${rightInset}% -32% 0%)` : undefined,
             boxShadow: shadowEnabled
@@ -335,7 +363,7 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
         >
           <BilingualTokenText
             text={word.text}
-            sinhalaFont={line.fontFamily}
+            sinhalaFont={tokenSinhalaFont}
             englishFont={englishFont}
             uppercaseEnglish={false}
             sinhalaGuard={sinhalaGuard}
@@ -359,18 +387,20 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
             position: 'relative',
             display: 'inline-flex',
             alignItems: 'center',
-            fontSize,
-            fontWeight: 800,
+            fontSize: tokenFontSize,
+            fontWeight: tokenWeight,
+            fontStyle: tokenItalic,
             lineHeight: safeLineHeight,
             color: tState.barTextColor,
             backgroundColor: bubbleBg,
-            borderRadius: Math.round(18 * scale),
+            borderRadius: Math.round((ws?.bgRadiusPx ?? 18) * scale),
             paddingTop: Math.max(tokenPadTop, Math.round(10 * scale)),
             paddingBottom: Math.max(tokenPadBottom, Math.round(10 * scale)),
             paddingLeft: padXPx,
             paddingRight: padXPx,
             opacity: tState.opacity,
             transform: transforms.length ? transforms.join(' ') : undefined,
+            textDecoration: ws?.strikethrough ? 'line-through' : undefined,
             boxShadow: shadowEnabled
               ? `0 ${Math.round(8 * scale)}px ${Math.round(22 * scale)}px rgba(0,0,0,0.45)`
               : undefined,
@@ -378,7 +408,7 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
         >
           <BilingualTokenText
             text={word.text}
-            sinhalaFont={line.fontFamily}
+            sinhalaFont={tokenSinhalaFont}
             englishFont={englishFont}
             uppercaseEnglish={false}
             sinhalaGuard={sinhalaGuard}
@@ -424,18 +454,20 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          fontSize,
-          fontWeight: 900,
+          fontSize: tokenFontSize,
+          fontWeight: tokenBlockWeight,
+          fontStyle: tokenItalic,
           lineHeight: safeLineHeight,
           color: tState.barTextColor,
           backgroundColor: tState.barBgColor ?? palette.primaryBg,
-          borderRadius: Math.round((isSlanted ? 3 : 4) * scale),
+          borderRadius: Math.round((ws?.bgRadiusPx ?? (isSlanted ? 3 : 4)) * scale),
           paddingTop: Math.max(tokenPadTop, Math.round(10 * scale)),
           paddingBottom: Math.max(tokenPadBottom, Math.round(10 * scale)),
-          paddingLeft: Math.round(fontSize * 0.36),
-          paddingRight: Math.round(fontSize * 0.36),
+          paddingLeft: Math.round(tokenFontSize * 0.36),
+          paddingRight: Math.round(tokenFontSize * 0.36),
           opacity: tState.opacity,
           transform: transforms.length ? transforms.join(' ') : undefined,
+          textDecoration: ws?.strikethrough ? 'line-through' : undefined,
           clipPath:
             isSlanted && rightClipPct > 0
               ? `inset(-35% ${rightClipPct}% -35% 0%)`
@@ -447,7 +479,7 @@ const BilingualAnimationPreset: React.FC<BilingualAnimationPresetProps> = ({
       >
         <BilingualTokenText
           text={word.text}
-          sinhalaFont={line.fontFamily}
+          sinhalaFont={tokenSinhalaFont}
           englishFont={englishFont}
           uppercaseEnglish={uppercaseEnglish}
           sinhalaGuard={sinhalaGuard}

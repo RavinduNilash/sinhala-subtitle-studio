@@ -10,6 +10,7 @@ import {
   containsSinhala,
   splitLanguageRuns,
 } from '@/lib/sinhalaTextUtils';
+import { resolveWordFontSize } from '@/lib/wordStyleUtils';
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -50,6 +51,7 @@ interface MeasuredBilingualToken {
   word: WordToken;
   index: number;
   state: BilingualTokenFrameState;
+  tokenFontSize: number;
   runs: MeasuredTokenRun[];
   textWidth: number;
   padX: number;
@@ -64,6 +66,7 @@ function measureBilingualRuns(
   text: string,
   fontSize: number,
   fontWeight: number,
+  italic: boolean,
   sinhalaFont: string,
   englishFont: string,
   uppercaseEnglish: boolean,
@@ -85,7 +88,7 @@ function measureBilingualRuns(
             ? userLetterSpacingPx
             : Math.round(fontSize * 0.02);
     const family = buildPairedFontFamily(run.lang, sinhalaFont, englishFont);
-    const font = `${fontWeight} ${fontSize}px ${family}`;
+    const font = `${italic ? 'italic ' : ''}${fontWeight} ${fontSize}px ${family}`;
     ctx.font = font;
     setCanvasLetterSpacing(ctx, spacing);
     const width = ctx.measureText(run.text).width;
@@ -203,59 +206,73 @@ export function drawBilingualCaptionLine(
     const state = lineState.tokens[idx];
     if (!state || !state.visible) return;
 
+    const ws = word.style;
+    const tokenFontSize = resolveWordFontSize(word, fontSize);
+    const tokenWeight = ws?.fontWeight ?? fontWeight;
+    const tokenItalic = Boolean(ws?.italic);
+    const tokenSinhalaFont = ws?.fontFamily ?? line.fontFamily;
+
     const { runs, textWidth } = measureBilingualRuns(
       ctx,
       word.text,
-      fontSize,
-      fontWeight,
-      line.fontFamily,
+      tokenFontSize,
+      tokenWeight,
+      tokenItalic,
+      tokenSinhalaFont,
       englishFont,
       uppercaseEnglish,
       sinhalaGuard,
       userLetterSpacingPx
     );
 
+    const hasCustomWordBg = Boolean(ws?.bgColor);
     const tokenPadTop = usesContainerBox
       ? 0
       : Math.max(
           Math.ceil(
-            fontSize *
+            tokenFontSize *
               (state.isSinhala && sinhalaGuard
                 ? lineState.fontMetrics.padTopEm
                 : 0.12)
           ),
-          animation === 'strikethrough_cancel' ? 0 : Math.round(8 * scale)
+          animation === 'strikethrough_cancel' && !hasCustomWordBg
+            ? 0
+            : Math.round(8 * scale)
         );
     const tokenPadBottom = usesContainerBox
       ? 0
       : Math.max(
           Math.ceil(
-            fontSize *
+            tokenFontSize *
               (state.isSinhala && sinhalaGuard
                 ? lineState.fontMetrics.padBottomEm
                 : 0.1)
           ),
-          animation === 'strikethrough_cancel' ? 0 : Math.round(8 * scale)
+          animation === 'strikethrough_cancel' && !hasCustomWordBg
+            ? 0
+            : Math.round(8 * scale)
         );
     const padX = usesContainerBox
       ? 0
-      : animation === 'strikethrough_cancel'
-        ? Math.round(fontSize * 0.1)
-        : animation === 'pill_highlight'
-          ? Math.round(fontSize * 0.28)
-          : Math.round(fontSize * 0.36);
+      : animation === 'strikethrough_cancel' && !hasCustomWordBg
+        ? Math.round(tokenFontSize * 0.1)
+        : animation === 'pill_highlight' || hasCustomWordBg
+          ? Math.round(tokenFontSize * 0.28)
+          : Math.round(tokenFontSize * 0.36);
 
     measured.push({
       word,
       index: idx,
       state,
+      tokenFontSize,
       runs,
       textWidth,
       padX,
       padTop: tokenPadTop,
       padBottom: tokenPadBottom,
       boxWidth: textWidth + padX * 2,
-      boxHeight: Math.round(fontSize * safeLineHeight) + tokenPadTop + tokenPadBottom,
+      boxHeight:
+        Math.round(tokenFontSize * safeLineHeight) + tokenPadTop + tokenPadBottom,
     });
   });
 
@@ -391,7 +408,10 @@ export function drawBilingualCaptionLine(
     const rowCenterY = currentY + rh / 2;
 
     for (const item of row) {
-      const { state, runs, textWidth, boxWidth, boxHeight } = item;
+      const { word, state, runs, textWidth, boxWidth, boxHeight, tokenFontSize } =
+        item;
+      const ws = word.style;
+      const hasCustomBg = Boolean(ws?.bgColor);
       const centerX = cursorX + boxWidth / 2;
       const textStartX = -textWidth / 2;
       const textOffsetY = (item.padTop - item.padBottom) / 2;
@@ -423,10 +443,10 @@ export function drawBilingualCaptionLine(
       if (needsTokenWipe) {
         ctx.beginPath();
         ctx.rect(
-          -boxWidth / 2 - fontSize * 0.2,
-          -boxHeight / 2 - fontSize * 0.45,
-          boxWidth * state.wipeProgress + fontSize * 0.25,
-          boxHeight + fontSize * 0.9
+          -boxWidth / 2 - tokenFontSize * 0.2,
+          -boxHeight / 2 - tokenFontSize * 0.45,
+          boxWidth * state.wipeProgress + tokenFontSize * 0.25,
+          boxHeight + tokenFontSize * 0.9
         );
         ctx.clip();
       }
@@ -435,24 +455,42 @@ export function drawBilingualCaptionLine(
       if (!usesContainerBox) {
         if (
           animation === 'pill_highlight' &&
-          state.barBgColor &&
-          state.pillScaleX > 0.01
+          (hasCustomBg || (state.barBgColor && state.pillScaleX > 0.01))
         ) {
           ctx.save();
-          ctx.scale(state.pillScaleX * state.pillScale, state.pillScale);
+          if (!hasCustomBg) {
+            ctx.scale(state.pillScaleX * state.pillScale, state.pillScale);
+          }
           if (shadowEnabled) {
             ctx.shadowColor = 'rgba(0,0,0,0.45)';
             ctx.shadowBlur = 18 * scale;
             ctx.shadowOffsetY = 6 * scale;
           }
-          ctx.fillStyle = state.barBgColor;
+          ctx.fillStyle = ws?.bgColor ?? state.barBgColor ?? palette.primaryBg;
           drawRoundedRect(
             ctx,
             -boxWidth / 2,
             -boxHeight / 2,
             boxWidth,
             boxHeight,
-            Math.round(12 * scale)
+            Math.round((ws?.bgRadiusPx ?? 12) * scale)
+          );
+          ctx.fill();
+          ctx.restore();
+        } else if (
+          animation === 'strikethrough_cancel' &&
+          hasCustomBg &&
+          ws?.bgColor
+        ) {
+          ctx.save();
+          ctx.fillStyle = ws.bgColor;
+          drawRoundedRect(
+            ctx,
+            -boxWidth / 2,
+            -boxHeight / 2,
+            boxWidth,
+            boxHeight,
+            Math.round((ws.bgRadiusPx ?? 12) * scale)
           );
           ctx.fill();
           ctx.restore();
@@ -463,18 +501,20 @@ export function drawBilingualCaptionLine(
           (animation === 'speech_bubble' && wordLayout === 'vertical')
         ) {
           ctx.save();
-          const radius =
-            animation === 'speech_bubble'
-              ? Math.round(18 * scale)
-              : animation === 'horizontal_wipe_bar'
-                ? Math.round(12 * scale)
-                : Math.round(3 * scale);
+          const radius = Math.round(
+            (ws?.bgRadiusPx ??
+              (animation === 'speech_bubble'
+                ? 18
+                : animation === 'horizontal_wipe_bar'
+                  ? 12
+                  : 3)) * scale
+          );
           if (shadowEnabled) {
             ctx.shadowColor = 'rgba(0,0,0,0.46)';
             ctx.shadowBlur = 18 * scale;
             ctx.shadowOffsetY = 6 * scale;
           }
-          ctx.fillStyle = state.barBgColor ?? palette.primaryBg;
+          ctx.fillStyle = ws?.bgColor ?? state.barBgColor ?? palette.primaryBg;
           drawRoundedRect(
             ctx,
             -boxWidth / 2,
@@ -513,6 +553,7 @@ export function drawBilingualCaptionLine(
       // Text shadow / stroke when no solid box sits behind the token
       const hasSolidBg =
         usesContainerBox ||
+        hasCustomBg ||
         (animation === 'pill_highlight' &&
           Boolean(state.barBgColor) &&
           state.pillScaleX > 0.01) ||
@@ -528,22 +569,22 @@ export function drawBilingualCaptionLine(
       }
 
       if (!hasSolidBg && strokeWidthPx > 0) {
-        ctx.strokeStyle = line.strokeColor;
+        ctx.strokeStyle = ws?.strokeColor ?? line.strokeColor;
         ctx.lineWidth = strokeWidthPx * 2;
         drawBilingualRuns(ctx, runs, textStartX, textOffsetY, 'stroke');
       }
 
-      ctx.fillStyle = isLowerThird ? '#000000' : state.barTextColor;
+      ctx.fillStyle = isLowerThird ? (ws?.textColor ?? '#000000') : state.barTextColor;
       drawBilingualRuns(ctx, runs, textStartX, textOffsetY, 'fill');
 
-      // Animated Strikethrough Cancel Bar
+      // Animated Strikethrough Cancel Bar (or manual per-word strikethrough)
       if (
         animation === 'strikethrough_cancel' &&
         state.hasStrikethrough &&
         state.strikeProgress > 0.01
       ) {
         ctx.save();
-        const barH = Math.max(4, Math.round(fontSize * 0.08));
+        const barH = Math.max(4, Math.round(tokenFontSize * 0.08));
         const fullW = boxWidth * 1.08;
         const barW = fullW * state.strikeProgress;
         ctx.rotate((-1.5 * Math.PI) / 180);
@@ -556,8 +597,22 @@ export function drawBilingualCaptionLine(
         drawRoundedRect(
           ctx,
           -fullW / 2,
-          textOffsetY - barH / 2 + fontSize * 0.02,
+          textOffsetY - barH / 2 + tokenFontSize * 0.02,
           barW,
+          barH,
+          barH / 2
+        );
+        ctx.fill();
+        ctx.restore();
+      } else if (ws?.strikethrough) {
+        ctx.save();
+        const barH = Math.max(3, Math.round(tokenFontSize * 0.075));
+        ctx.fillStyle = isLowerThird ? (ws.textColor ?? '#000000') : state.barTextColor;
+        drawRoundedRect(
+          ctx,
+          -textWidth / 2,
+          textOffsetY - barH / 2,
+          textWidth,
           barH,
           barH / 2
         );

@@ -8,7 +8,6 @@ import {
   FolderOpen,
   FileDown,
   FileUp,
-  Sparkles,
   MoveVertical,
   Layers,
   AlignLeft,
@@ -27,20 +26,26 @@ import {
   Strikethrough,
   ShieldCheck,
   SlidersHorizontal,
+  Contrast,
+  Paintbrush,
+  RotateCcw,
 } from 'lucide-react';
 import {
-  ANIMATION_PRESETS,
   BILINGUAL_ANIMATION_STYLES,
   BLOCK_THEMES,
+  BOTTOM_FADE_SWATCHES,
+  DEFAULT_BOTTOM_FADE,
   SINHALA_FONTS,
   type AnimationStyleId,
   type BlockThemeId,
+  type BottomFadeConfig,
   type CaptionLine,
   type CaptionStyleConfig,
   type CaptionTextAlign,
   type SinhalaFontFamily,
   type VideoProject,
   type WordLayoutMode,
+  type WordStyleOverride,
 } from '@/types/caption';
 import { containsSinhala } from '@/lib/sinhalaTextUtils';
 import type {
@@ -59,6 +64,10 @@ import {
   saveCustomLook,
 } from '@/lib/customLooksStorage';
 import CaptionStyleGallery from './CaptionStyleGallery';
+import {
+  buildEffectiveWordLine,
+  hasCustomWordStyle,
+} from '@/lib/wordStyleUtils';
 import { linesToSrt } from '@/lib/srtUtils';
 import {
   saveProjectToFirestore,
@@ -72,8 +81,13 @@ import {
 interface StyleInspectorPaneProps {
   project: VideoProject;
   selectedLineIds: string[];
+  selectedWordIds: string[];
+  showFadeTrimPanel: boolean;
+  onToggleFadeTrimPanel: () => void;
   onSelectAllLines: () => void;
   onSelectSingleLine: (id: string) => void;
+  onSelectWordInLine: (lineId: string, wordId: string, multi?: boolean) => void;
+  onClearWordSelection: () => void;
   onUpdateProject: (updater: (prev: VideoProject) => VideoProject) => void;
   onImportSrtFile: (file: File) => void;
   onImportJsonFile: (file: File) => void;
@@ -93,8 +107,13 @@ const ALIGN_OPTIONS: Array<{
 const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   project,
   selectedLineIds,
+  selectedWordIds,
+  showFadeTrimPanel,
+  onToggleFadeTrimPanel,
   onSelectAllLines,
   onSelectSingleLine,
+  onSelectWordInLine,
+  onClearWordSelection,
   onUpdateProject,
   onImportSrtFile,
   onImportJsonFile,
@@ -126,10 +145,135 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
   const isAllSelected = totalLines > 0 && selectedLines.length === totalLines;
   const isMultiSelected = selectedLines.length > 1;
 
-  /** Update style/behaviour properties on ALL currently selected lines at once */
+  // Word-level target scope inside a single selected line
+  const activeSelectedWords =
+    primaryLine && !isMultiSelected
+      ? primaryLine.words.filter((w) => selectedWordIds.includes(w.id))
+      : [];
+  const isWordScope = activeSelectedWords.length > 0 && Boolean(primaryLine);
+  const primarySelectedWord = activeSelectedWords[0] ?? null;
+  const primarySelectedWordIdx =
+    primaryLine && primarySelectedWord
+      ? primaryLine.words.findIndex((w) => w.id === primarySelectedWord.id)
+      : -1;
+  const styledWordCountInLine = primaryLine
+    ? primaryLine.words.filter(hasCustomWordStyle).length
+    : 0;
+
+  // The effective line inspected by EVERY control in the inspector (either the selected word's resolved style or the whole line)
+  const effectiveLine =
+    isWordScope && primaryLine && primarySelectedWord
+      ? buildEffectiveWordLine(
+          primaryLine,
+          primarySelectedWord,
+          Math.max(0, primarySelectedWordIdx)
+        )
+      : primaryLine;
+
+  /** Update project-level bottom color fade scrim behind captions */
+  const updateBottomFade = useCallback(
+    (updates: Partial<BottomFadeConfig>) => {
+      onUpdateProject((prev) => ({
+        ...prev,
+        bottomFade: {
+          ...(prev.bottomFade ?? DEFAULT_BOTTOM_FADE),
+          ...updates,
+        },
+      }));
+    },
+    [onUpdateProject]
+  );
+
+  /**
+   * Scope-aware style updater:
+   * - In Word Scope: routes all style, preset, gallery, template, font, size, color,
+   *   outline, shadow, box, and tilt changes strictly to the selected word(s)!
+   *   Line-only spatial settings (wordLayout, Y position, alignment, word/line spacing,
+   *   depth effect, Sinhala guard) still update the parent line cleanly.
+   * - In Line / All Scope: updates all selected lines directly.
+   */
   const updateSelectedLines = useCallback(
     (updates: Partial<CaptionLine>) => {
       if (selectedLineIds.length === 0) return;
+
+      if (isWordScope && primaryLine) {
+        const lineOnlyUpdates: Partial<CaptionLine> = {};
+        if ('wordLayout' in updates) lineOnlyUpdates.wordLayout = updates.wordLayout;
+        if ('yOffsetPercent' in updates)
+          lineOnlyUpdates.yOffsetPercent = updates.yOffsetPercent;
+        if ('textAlign' in updates) lineOnlyUpdates.textAlign = updates.textAlign;
+        if ('wordSpacing' in updates) lineOnlyUpdates.wordSpacing = updates.wordSpacing;
+        if ('lineSpacing' in updates) lineOnlyUpdates.lineSpacing = updates.lineSpacing;
+        if ('depthEffect' in updates) lineOnlyUpdates.depthEffect = updates.depthEffect;
+        if ('depthThreshold' in updates)
+          lineOnlyUpdates.depthThreshold = updates.depthThreshold;
+        if ('sinhalaGuard' in updates)
+          lineOnlyUpdates.sinhalaGuard = updates.sinhalaGuard;
+
+        const targetWordSet = new Set(selectedWordIds);
+        onUpdateProject((prev) => ({
+          ...prev,
+          lines: prev.lines.map((l) => {
+            if (l.id !== primaryLine.id) return l;
+            return {
+              ...l,
+              ...lineOnlyUpdates,
+              words: l.words.map((w) => {
+                if (!targetWordSet.has(w.id)) return w;
+                const nextStyle: WordStyleOverride = { ...(w.style ?? {}) };
+                if ('preset' in updates) nextStyle.preset = updates.preset;
+                if ('stylePresetId' in updates)
+                  nextStyle.stylePresetId = updates.stylePresetId;
+                if ('stylePreset' in updates)
+                  nextStyle.stylePreset = updates.stylePreset;
+                if ('bilingualAnimation' in updates)
+                  nextStyle.bilingualAnimation = updates.bilingualAnimation;
+                if ('blockTheme' in updates)
+                  nextStyle.blockTheme = updates.blockTheme;
+                if ('tiltAngle' in updates)
+                  nextStyle.tiltAngle = updates.tiltAngle;
+                if ('calloutDirection' in updates)
+                  nextStyle.calloutDirection = updates.calloutDirection;
+                if ('lowerThirdBanner' in updates)
+                  nextStyle.lowerThirdBanner = updates.lowerThirdBanner;
+                if ('timingMode' in updates)
+                  nextStyle.timingMode = updates.timingMode;
+                if ('fontFamily' in updates)
+                  nextStyle.fontFamily = updates.fontFamily;
+                if ('fontSize' in updates) {
+                  nextStyle.fontSize = updates.fontSize;
+                  nextStyle.fontSizeScale = undefined;
+                }
+                if ('textColor' in updates) nextStyle.textColor = updates.textColor;
+                if ('highlightColor' in updates)
+                  nextStyle.highlightColor = updates.highlightColor;
+                if ('strokeColor' in updates)
+                  nextStyle.strokeColor = updates.strokeColor;
+                if ('strokeWidth' in updates)
+                  nextStyle.strokeWidth = updates.strokeWidth;
+                if ('backgroundColor' in updates)
+                  nextStyle.bgColor = updates.backgroundColor;
+                if ('backgroundOpacity' in updates) {
+                  nextStyle.backgroundOpacity = updates.backgroundOpacity;
+                  if (updates.backgroundOpacity === 0) {
+                    nextStyle.bgColor = undefined;
+                  }
+                }
+                if ('shadowEnabled' in updates)
+                  nextStyle.shadowEnabled = updates.shadowEnabled;
+                if ('letterSpacing' in updates)
+                  nextStyle.letterSpacing = updates.letterSpacing;
+                if ('strikethroughEnabled' in updates)
+                  nextStyle.strikethrough = updates.strikethroughEnabled;
+
+                return { ...w, style: nextStyle };
+              }),
+            };
+          }),
+        }));
+        return;
+      }
+
       const targetIds = new Set(selectedLineIds);
       onUpdateProject((prev) => ({
         ...prev,
@@ -138,8 +282,25 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
         ),
       }));
     },
-    [selectedLineIds, onUpdateProject]
+    [isWordScope, primaryLine, selectedLineIds, selectedWordIds, onUpdateProject]
   );
+
+  const resetSelectedWordsStyle = useCallback(() => {
+    if (!primaryLine || selectedWordIds.length === 0) return;
+    const targetWordSet = new Set(selectedWordIds);
+    onUpdateProject((prev) => ({
+      ...prev,
+      lines: prev.lines.map((l) => {
+        if (l.id !== primaryLine.id) return l;
+        return {
+          ...l,
+          words: l.words.map((w) =>
+            targetWordSet.has(w.id) ? { ...w, style: undefined } : w
+          ),
+        };
+      }),
+    }));
+  }, [primaryLine, selectedWordIds, onUpdateProject]);
 
   const applyTemplateToSelected = useCallback(
     (style: CaptionStyleConfig) => {
@@ -170,6 +331,21 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
       if (selectedLineIds.length === 0) return;
       const spec = BILINGUAL_ANIMATION_STYLES.find((s) => s.id === styleId);
       if (!spec) return;
+      if (isWordScope) {
+        updateSelectedLines({
+          bilingualAnimation: styleId,
+          stylePresetId: undefined,
+          stylePreset: undefined,
+          preset: undefined,
+          blockTheme: effectiveLine?.blockTheme ?? spec.defaultTheme,
+          tiltAngle: spec.defaultTiltDeg,
+          timingMode:
+            styleId === 'horizontal_wipe_bar' || styleId === 'speech_bubble'
+              ? 'line'
+              : 'word',
+        });
+        return;
+      }
       updateSelectedLines({
         bilingualAnimation: styleId,
         stylePresetId: undefined,
@@ -186,7 +362,13 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
         yOffsetPercent: primaryLine?.yOffsetPercent ?? 26,
       });
     },
-    [selectedLineIds.length, primaryLine, updateSelectedLines]
+    [
+      selectedLineIds.length,
+      isWordScope,
+      effectiveLine,
+      primaryLine,
+      updateSelectedLines,
+    ]
   );
 
   const togglePrimaryWordStrikethrough = useCallback(
@@ -207,6 +389,45 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
     },
     [primaryLine, onUpdateProject]
   );
+
+  const updatePrimaryWordsStyle = useCallback(
+    (
+      wordIds: string[],
+      updater: (prev: WordStyleOverride | undefined) => WordStyleOverride | undefined
+    ) => {
+      if (!primaryLine || wordIds.length === 0) return;
+      const targetWordSet = new Set(wordIds);
+      onUpdateProject((prev) => ({
+        ...prev,
+        lines: prev.lines.map((l) => {
+          if (l.id !== primaryLine.id) return l;
+          return {
+            ...l,
+            words: l.words.map((w) => {
+              if (!targetWordSet.has(w.id)) return w;
+              const nextStyle = updater(w.style);
+              return { ...w, style: nextStyle };
+            }),
+          };
+        }),
+      }));
+    },
+    [primaryLine, onUpdateProject]
+  );
+
+  const clearPrimaryLineWordStyles = useCallback(() => {
+    if (!primaryLine) return;
+    onUpdateProject((prev) => ({
+      ...prev,
+      lines: prev.lines.map((l) => {
+        if (l.id !== primaryLine.id) return l;
+        return {
+          ...l,
+          words: l.words.map((w) => ({ ...w, style: undefined })),
+        };
+      }),
+    }));
+  }, [primaryLine, onUpdateProject]);
 
   const handleSaveCurrentLook = useCallback(
     (name: string) => {
@@ -369,38 +590,39 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
     }
   }, [onUpdateProject]);
 
-  const strokeWidth = primaryLine?.strokeWidth ?? 2;
-  const bgOpacity = primaryLine?.backgroundOpacity ?? 0;
-  const bgColor = primaryLine?.backgroundColor ?? '#000000';
-  const shadowEnabled = primaryLine?.shadowEnabled ?? true;
+  const bottomFade: BottomFadeConfig = project.bottomFade ?? DEFAULT_BOTTOM_FADE;
+  const strokeWidth = effectiveLine?.strokeWidth ?? 2;
+  const bgOpacity = effectiveLine?.backgroundOpacity ?? 0;
+  const bgColor = effectiveLine?.backgroundColor ?? '#000000';
+  const shadowEnabled = effectiveLine?.shadowEnabled ?? true;
   const textAlign = primaryLine?.textAlign ?? 'center';
   const wordLayout: WordLayoutMode = primaryLine?.wordLayout ?? 'horizontal';
-  const bilingualAnimation = primaryLine?.bilingualAnimation;
-  const blockTheme: BlockThemeId = primaryLine?.blockTheme ?? 'kinetic_orange';
+  const bilingualAnimation = effectiveLine?.bilingualAnimation;
+  const blockTheme: BlockThemeId = effectiveLine?.blockTheme ?? 'kinetic_orange';
   const tiltAngle =
-    primaryLine?.tiltAngle ??
+    effectiveLine?.tiltAngle ??
     (bilingualAnimation === 'slanted_block_stack'
       ? -2
       : bilingualAnimation === 'alternating_kinetic_stack'
         ? -1.5
         : 0);
   const sinhalaGuard = primaryLine?.sinhalaGuard ?? true;
-  const strikethroughEnabled = primaryLine?.strikethroughEnabled ?? false;
-  const calloutDirection = primaryLine?.calloutDirection ?? 'bottom';
-  const lowerThirdBanner = primaryLine?.lowerThirdBanner ?? false;
+  const strikethroughEnabled = effectiveLine?.strikethroughEnabled ?? false;
+  const calloutDirection = effectiveLine?.calloutDirection ?? 'bottom';
+  const lowerThirdBanner = effectiveLine?.lowerThirdBanner ?? false;
   const lineHasSinhala = Boolean(
     primaryLine?.words.some((w) => containsSinhala(w.text))
   );
   const wordSpacing = primaryLine?.wordSpacing ?? 0.35;
-  const letterSpacing = primaryLine?.letterSpacing ?? 0;
+  const letterSpacing = effectiveLine?.letterSpacing ?? 0;
   const lineSpacing = primaryLine?.lineSpacing ?? 1.25;
   const depthEffect = primaryLine?.depthEffect ?? false;
   const depthThreshold = primaryLine?.depthThreshold ?? 0.45;
-  const activeStyledPreset = primaryLine
-    ? resolveEffectivePreset(primaryLine)
+  const activeStyledPreset = effectiveLine
+    ? resolveEffectivePreset(effectiveLine)
     : null;
   const activeTimingMode: TimingMode =
-    primaryLine?.timingMode ?? activeStyledPreset?.timingMode ?? 'word';
+    effectiveLine?.timingMode ?? activeStyledPreset?.timingMode ?? 'word';
 
   const clampNum = (v: number, min: number, max: number) =>
     Math.max(min, Math.min(max, v));
@@ -431,9 +653,15 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
         )}
       </div>
 
-      {/* Scope toggle: Edit Single vs Select All Subtitles */}
+      {/* Scope toggle: Edit Single Line, Specific Word(s), or All Subtitles */}
       {totalLines > 0 && (
-        <div className="border-b border-[#2a2a3e] bg-[#14141e] px-3 py-2">
+        <div
+          className={`border-b px-3 py-2 transition-colors ${
+            isWordScope
+              ? 'border-[#ec4899]/50 bg-[#221222]'
+              : 'border-[#2a2a3e] bg-[#14141e]'
+          }`}
+        >
           <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#0f0f14] p-1">
             <button
               type="button"
@@ -442,7 +670,7 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                 if (target) onSelectSingleLine(target.id);
               }}
               className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                !isAllSelected && selectedLines.length > 0
+                !isAllSelected && !isWordScope && selectedLines.length > 0
                   ? 'bg-[#6c5ce7] text-white'
                   : 'text-[#a0a0b8] hover:text-white'
               }`}
@@ -464,6 +692,106 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
               All ({totalLines})
             </button>
           </div>
+
+          {/* Interactive Word Selector Bar (select 1 or more words to route ALL inspector styles to them!) */}
+          {primaryLine && !isMultiSelected && primaryLine.words.length > 0 && (
+            <div className="mt-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="flex items-center gap-1 font-semibold uppercase tracking-wider text-[#f472b6]">
+                  <Paintbrush size={10} />
+                  Target Word
+                </span>
+                <div className="flex items-center gap-2">
+                  {isWordScope && (
+                    <button
+                      type="button"
+                      onClick={resetSelectedWordsStyle}
+                      title="Reset custom styles on selected word(s)"
+                      className="flex items-center gap-0.5 text-[#fbcfe8] hover:text-white hover:underline"
+                    >
+                      <RotateCcw size={9} />
+                      Reset
+                    </button>
+                  )}
+                  {styledWordCountInLine > 0 && !isWordScope && (
+                    <button
+                      type="button"
+                      onClick={clearPrimaryLineWordStyles}
+                      className="text-[#f472b6] hover:underline"
+                    >
+                      Clear {styledWordCountInLine}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={onClearWordSelection}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                    !isWordScope
+                      ? 'bg-[#6c5ce7] text-white'
+                      : 'bg-[#0f0f14] text-[#a0a0b8] hover:text-white'
+                  }`}
+                >
+                  Whole Line
+                </button>
+                {primaryLine.words.map((word) => {
+                  const picked = selectedWordIds.includes(word.id);
+                  const custom = hasCustomWordStyle(word);
+                  const dot = word.style?.bgColor ?? word.style?.textColor;
+                  return (
+                    <button
+                      key={word.id}
+                      type="button"
+                      onClick={(e) =>
+                        onSelectWordInLine(
+                          primaryLine.id,
+                          word.id,
+                          e.shiftKey || e.metaKey || e.ctrlKey
+                        )
+                      }
+                      title="Click to edit ALL styles, presets & templates for this word only (Shift+click for multiple)"
+                      style={{
+                        fontFamily: word.style?.fontFamily ?? primaryLine.fontFamily,
+                      }}
+                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition-all ${
+                        picked
+                          ? 'border-[#f472b6] bg-[#ec4899]/30 text-white ring-1 ring-[#f472b6]'
+                          : custom
+                            ? 'border-[#6c5ce7]/70 bg-[#221d38] text-white hover:border-[#f472b6]'
+                            : 'border-[#2a2a3e] bg-[#0f0f14] text-[#c0c0d8] hover:border-[#f472b6]/70 hover:text-white'
+                      }`}
+                    >
+                      {custom && (
+                        <span
+                          className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+                          style={{ backgroundColor: dot ?? '#f472b6' }}
+                        />
+                      )}
+                      <span>{word.text}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isWordScope && (
+                <div className="rounded-md border border-[#ec4899]/40 bg-[#ec4899]/10 px-2 py-1 text-[10px] leading-snug text-[#fbcfe8]">
+                  <strong>
+                    Word Mode (
+                    {activeSelectedWords.length === 1
+                      ? `"${activeSelectedWords[0].text}"`
+                      : `${activeSelectedWords.length} words`}
+                    ):
+                  </strong>{' '}
+                  Bilingual Styles, Caption Styles, Studio Templates, Font, Size &amp; Colors below apply{' '}
+                  <strong>only to selected word(s)</strong>.
+                </div>
+              )}
+            </div>
+          )}
+
           {isMultiSelected && (
             <p className="mt-1.5 text-center text-[11px] text-[#b5acff]">
               {isAllSelected
@@ -475,6 +803,272 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
       )}
 
       <div className="flex-1 overflow-y-auto px-4 py-3">
+        {/* Bottom Color Fade Background Layer (Video-wide scrim behind captions) */}
+        <div className="mb-4 space-y-2.5 rounded-lg border border-[#2a2a3e] bg-[#141422] p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Contrast size={13} className="text-[#8b7ef8]" />
+              <span className="text-xs font-semibold text-white">
+                Bottom Color Fade
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={bottomFade.enabled}
+              onClick={() =>
+                updateBottomFade({ enabled: !bottomFade.enabled })
+              }
+              className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${
+                bottomFade.enabled ? 'bg-[#6c5ce7]' : 'bg-[#2a2a3e]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                  bottomFade.enabled ? 'translate-x-4' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+          <p className="text-[10px] leading-relaxed text-[#9a9ab5]">
+            Soft gradient mist or shadow rising from the bottom of the video behind captions for crisp readability.
+          </p>
+
+          {bottomFade.enabled && (
+            <div className="space-y-2.5 border-t border-[#2a2a3e] pt-2">
+              {/* Show / Hide Bottom Fade Trim Panel Switch */}
+              <div className="flex items-center justify-between gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
+                <div className="flex flex-col">
+                  <span className="text-[11px] font-medium text-white">
+                    Show Fade Trim Panel
+                  </span>
+                  <span className="text-[9px] text-[#7c7c9a]">
+                    Timeline bar under video preview (T)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showFadeTrimPanel}
+                  onClick={onToggleFadeTrimPanel}
+                  className={`relative inline-flex h-4 w-8 flex-shrink-0 items-center rounded-full transition-colors ${
+                    showFadeTrimPanel ? 'bg-[#6c5ce7]' : 'bg-[#2a2a3e]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                      showFadeTrimPanel ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Quick Fade Color Swatches + Custom Picker */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#a0a0b8]">
+                  <span>Fade Color</span>
+                  <span className="font-mono text-[10px] uppercase text-white">
+                    {bottomFade.color}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {BOTTOM_FADE_SWATCHES.map((swatch) => {
+                    const isSelected =
+                      bottomFade.color.toLowerCase() ===
+                      swatch.color.toLowerCase();
+                    return (
+                      <button
+                        key={swatch.color}
+                        type="button"
+                        title={swatch.label}
+                        onClick={() =>
+                          updateBottomFade({ color: swatch.color })
+                        }
+                        className={`h-6 w-6 rounded-md border transition-all ${
+                          isSelected
+                            ? 'scale-105 border-[#8b7ef8] ring-2 ring-[#6c5ce7]'
+                            : 'border-[#3a3a54] hover:border-white/70'
+                        }`}
+                        style={{ backgroundColor: swatch.color }}
+                      />
+                    );
+                  })}
+                  <label
+                    title="Pick any custom fade color"
+                    className="ml-auto flex cursor-pointer items-center gap-1 rounded-md border border-[#2a2a3e] bg-[#0f0f14] px-1.5 py-0.5 text-[10px] text-[#a0a0b8] hover:border-[#6c5ce7] hover:text-white"
+                  >
+                    <input
+                      type="color"
+                      value={bottomFade.color}
+                      onChange={(e) =>
+                        updateBottomFade({ color: e.target.value })
+                      }
+                      className="h-4 w-4 cursor-pointer rounded bg-transparent"
+                    />
+                    <span>Custom</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Fade Height */}
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[#a0a0b8]">
+                  <span>Fade Height</span>
+                  <span className="text-white">
+                    {bottomFade.heightPercent}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={80}
+                  step={2}
+                  value={bottomFade.heightPercent}
+                  onChange={(e) =>
+                    updateBottomFade({
+                      heightPercent: parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="w-full accent-[#6c5ce7]"
+                />
+              </div>
+
+              {/* Fade Strength / Opacity */}
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[#a0a0b8]">
+                  <span>Fade Strength</span>
+                  <span className="text-white">
+                    {Math.round(bottomFade.opacity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={100}
+                  step={5}
+                  value={Math.round(bottomFade.opacity * 100)}
+                  onChange={(e) =>
+                    updateBottomFade({
+                      opacity: parseInt(e.target.value, 10) / 100,
+                    })
+                  }
+                  className="w-full accent-[#6c5ce7]"
+                />
+              </div>
+
+              {/* Smooth Edge Transition (fade-in/out between trimmed parts) */}
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[#a0a0b8]">
+                  <span>Edge Fade In/Out</span>
+                  <span className="font-mono text-white">
+                    {(bottomFade.transitionSec ?? 0.25).toFixed(2)}s
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round((bottomFade.transitionSec ?? 0.25) * 100)}
+                  onChange={(e) =>
+                    updateBottomFade({
+                      transitionSec: parseInt(e.target.value, 10) / 100,
+                    })
+                  }
+                  className="w-full accent-[#6c5ce7]"
+                />
+              </div>
+
+              {/* Trimmed Video Parts Summary & Numeric Fine-Tuning */}
+              <div className="space-y-1.5 rounded-md border border-[#2a2a3e]/80 bg-[#0f0f14] p-2">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-semibold uppercase tracking-wider text-[#a0a0b8]">
+                    Active Video Parts
+                  </span>
+                  {bottomFade.ranges && bottomFade.ranges.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => updateBottomFade({ ranges: undefined })}
+                      className="text-[#8b7ef8] hover:underline"
+                    >
+                      Reset Full Video
+                    </button>
+                  ) : (
+                    <span className="text-emerald-300">Full Video</span>
+                  )}
+                </div>
+
+                {bottomFade.ranges && bottomFade.ranges.length > 0 ? (
+                  <div className="space-y-1">
+                    {bottomFade.ranges.map((r, idx) => (
+                      <div
+                        key={r.id}
+                        className="flex items-center gap-1 text-[10px] text-[#a0a0b8]"
+                      >
+                        <span className="w-5 font-mono text-[#8e8ea8]">
+                          #{idx + 1}
+                        </span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={0}
+                          max={project.durationSec}
+                          value={r.startSec}
+                          onChange={(e) => {
+                            const val = Math.max(
+                              0,
+                              parseFloat(e.target.value) || 0
+                            );
+                            const next = (bottomFade.ranges ?? []).map((it) =>
+                              it.id === r.id
+                                ? {
+                                    ...it,
+                                    startSec: Math.min(val, Math.max(0, it.endSec - 0.2)),
+                                  }
+                                : it
+                            );
+                            updateBottomFade({ ranges: next });
+                          }}
+                          className="w-14 rounded border border-[#2a2a3e] bg-[#141422] px-1 py-0.5 font-mono text-[10px] text-white"
+                        />
+                        <span>→</span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={0}
+                          max={project.durationSec}
+                          value={r.endSec}
+                          onChange={(e) => {
+                            const val = Math.min(
+                              project.durationSec,
+                              parseFloat(e.target.value) || 0
+                            );
+                            const next = (bottomFade.ranges ?? []).map((it) =>
+                              it.id === r.id
+                                ? {
+                                    ...it,
+                                    endSec: Math.max(val, it.startSec + 0.2),
+                                  }
+                                : it
+                            );
+                            updateBottomFade({ ranges: next });
+                          }}
+                          className="w-14 rounded border border-[#2a2a3e] bg-[#141422] px-1 py-0.5 font-mono text-[10px] text-white"
+                        />
+                        <span className="text-[9px] text-[#6d6d8a]">s</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10px] leading-relaxed text-[#7c7c9a]">
+                    Drag the handles on the <strong className="text-[#c7c0ff]">Bottom Fade Trim</strong> bar under the video preview, or click <strong className="text-[#c7c0ff]">+ Add Part</strong> to apply only to selected parts.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
         {primaryLine ? (
           <div className="space-y-5">
             {/* Word Popup Direction: Horizontal vs Vertical */}
@@ -526,6 +1120,80 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                 Choose whether words in a single caption line pop in side-by-side horizontally or stacked vertically.
               </p>
             </div>
+
+            {/* Extra per-word quick toggles (Weight, Italic, Tilt, Pill Shape) when editing specific word(s) */}
+            {isWordScope && primarySelectedWord && (
+              <div className="space-y-2 rounded-lg border border-[#ec4899]/40 bg-[#1a1220] p-2.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[#fbcfe8]">
+                  <span>Word Extra Styling</span>
+                  <button
+                    type="button"
+                    onClick={resetSelectedWordsStyle}
+                    className="text-[10px] font-normal text-[#f472b6] hover:underline"
+                  >
+                    Reset Word
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {([400, 700, 900] as const).map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() =>
+                        updatePrimaryWordsStyle(selectedWordIds, (prev) => ({
+                          ...(prev ?? {}),
+                          fontWeight: w,
+                        }))
+                      }
+                      className={`flex-1 rounded py-1 text-[10px] font-medium ${
+                        primarySelectedWord.style?.fontWeight === w
+                          ? 'bg-[#ec4899] text-white'
+                          : 'bg-[#0f0f14] text-[#a0a0b8] hover:text-white'
+                      }`}
+                    >
+                      {w === 400 ? 'Reg' : w === 700 ? 'Bold' : 'Black'}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePrimaryWordsStyle(selectedWordIds, (prev) => ({
+                        ...(prev ?? {}),
+                        italic: !prev?.italic,
+                      }))
+                    }
+                    className={`rounded px-2 py-1 text-[10px] italic ${
+                      primarySelectedWord.style?.italic
+                        ? 'bg-[#ec4899] text-white'
+                        : 'bg-[#0f0f14] text-[#a0a0b8] hover:text-white'
+                    }`}
+                  >
+                    Italic
+                  </button>
+                </div>
+                <div>
+                  <div className="mb-0.5 flex justify-between text-[10px] text-[#d6b4c8]">
+                    <span>Word Tilt</span>
+                    <span className="font-mono text-white">
+                      {tiltAngle > 0 ? `+${tiltAngle}` : tiltAngle}°
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-10}
+                    max={10}
+                    step={0.5}
+                    value={tiltAngle}
+                    onChange={(e) =>
+                      updateSelectedLines({
+                        tiltAngle: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#ec4899]"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Bilingual (Sinhala + English) 6-Style Animation System */}
             <div className="space-y-3 rounded-lg border border-[#ff4d00]/40 bg-[#14141e] p-2.5">
@@ -804,7 +1472,7 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
 
             {/* Capify-inspired Sinhala-Safe Style Presets Gallery (32 presets + Saved Looks) */}
             <CaptionStyleGallery
-              activePresetId={primaryLine.stylePresetId}
+              activePresetId={effectiveLine?.stylePresetId}
               savedLooks={savedLooks}
               onSelectPreset={applyCaptionStylePreset}
               onSaveCurrentLook={handleSaveCurrentLook}
@@ -971,45 +1639,13 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
               )}
             </div>
 
-            {/* Animation Preset (8 word-level Sinhala animations) */}
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#a0a0b8]">
-                <Sparkles size={12} /> Animation Style
-              </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                {ANIMATION_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() =>
-                      updateSelectedLines({
-                        preset: p.id,
-                        stylePresetId: undefined,
-                        stylePreset: undefined,
-                        bilingualAnimation: undefined,
-                      })
-                    }
-                    title={p.description}
-                    className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
-                      !primaryLine.stylePresetId &&
-                      !primaryLine.bilingualAnimation &&
-                      primaryLine.preset === p.id
-                        ? 'bg-[#6c5ce7] text-white'
-                        : 'bg-[#24243a] text-[#a0a0b8] hover:text-white'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {/* Sinhala Font Family (8 bundled local fonts) */}
             <div>
               <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#a0a0b8]">
                 <Type size={12} /> Sinhala Font ({SINHALA_FONTS.length})
               </label>
               <select
-                value={primaryLine.fontFamily}
+                value={effectiveLine?.fontFamily ?? primaryLine.fontFamily}
                 onChange={(e) =>
                   updateSelectedLines({
                     fontFamily: e.target.value as SinhalaFontFamily,
@@ -1026,7 +1662,7 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
               {/* Live font preview swatch */}
               <div
                 className="mt-1.5 rounded-md border border-[#2a2a3e] bg-[#0f0f14] px-2.5 py-1.5 text-center text-sm text-white"
-                style={{ fontFamily: primaryLine.fontFamily }}
+                style={{ fontFamily: effectiveLine?.fontFamily ?? primaryLine.fontFamily }}
               >
                 සිංහල උපසිරැසි පෙරදසුන
               </div>
@@ -1036,13 +1672,15 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
             <div>
               <label className="mb-1 flex justify-between text-xs font-medium text-[#a0a0b8]">
                 <span>Font Size</span>
-                <span className="text-white">{primaryLine.fontSize}px</span>
+                <span className="text-white">
+                  {effectiveLine?.fontSize ?? primaryLine.fontSize}px
+                </span>
               </label>
               <input
                 type="range"
                 min={24}
                 max={180}
-                value={primaryLine.fontSize}
+                value={effectiveLine?.fontSize ?? primaryLine.fontSize}
                 onChange={(e) =>
                   updateSelectedLines({
                     fontSize: parseInt(e.target.value, 10),
@@ -1341,7 +1979,7 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                 <label className="flex cursor-pointer items-center gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
                   <input
                     type="color"
-                    value={primaryLine.textColor}
+                    value={effectiveLine?.textColor ?? primaryLine.textColor}
                     onChange={(e) =>
                       updateSelectedLines({ textColor: e.target.value })
                     }
@@ -1352,7 +1990,9 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                 <label className="flex cursor-pointer items-center gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
                   <input
                     type="color"
-                    value={primaryLine.highlightColor}
+                    value={
+                      effectiveLine?.highlightColor ?? primaryLine.highlightColor
+                    }
                     onChange={(e) =>
                       updateSelectedLines({
                         highlightColor: e.target.value,
@@ -1365,7 +2005,7 @@ const StyleInspectorPane: React.FC<StyleInspectorPaneProps> = ({
                 <label className="flex cursor-pointer items-center gap-2 rounded-md bg-[#0f0f14] px-2 py-1.5">
                   <input
                     type="color"
-                    value={primaryLine.strokeColor}
+                    value={effectiveLine?.strokeColor ?? primaryLine.strokeColor}
                     onChange={(e) =>
                       updateSelectedLines({ strokeColor: e.target.value })
                     }
